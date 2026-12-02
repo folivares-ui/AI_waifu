@@ -588,6 +588,49 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   return headLow && (eyesHigh || armSwap);
 }
 
+/**
+ * Arms mapped one joint too far down (as some auto-riggers leave them): the "shoulder" bone is really where the arm
+ * starts (it carries the upper arm's skin) and the "upper arm" bone sits near the elbow. Then lifting the arm bends
+ * it halfway down the upper arm. The mapping moves up one joint: shoulder bone -> upper arm, upper arm bone ->
+ * lower arm; the joint that was the lower arm stays in between (a forearm twist), the hand stays. The skin is not
+ * touched. Returns how many arms were remapped.
+ */
+export function fixShiftedArms(json: Gltf): number {
+  const v1 = json.extensions?.VRMC_vrm?.humanoid?.humanBones;
+  const v0 = json.extensions?.VRM?.humanoid?.humanBones;
+  const get = (b: string) => (v1 ? v1[b]?.node : v0?.find((x) => x.bone === b)?.node);
+  const set = (b: string, node: number | undefined) => {
+    if (v1) {
+      if (node === undefined) delete v1[b];
+      else v1[b] = { node };
+    } else if (v0) {
+      const i = v0.findIndex((x) => x.bone === b);
+      if (i >= 0) v0.splice(i, 1);
+      if (node !== undefined) v0.push({ bone: b, node });
+    }
+  };
+  const head = get("head"), foot = get("leftFoot");
+  if (head === undefined || foot === undefined) return 0;
+  const W = worldMatrices(json);
+  const span = W[head][13] - W[foot][13]; // feet to head joint
+  if (!(span > 0)) return 0;
+  const parent = new Map<number, number>();
+  json.nodes.forEach((n, i) => n.children?.forEach((c) => parent.set(c, i)));
+  let n = 0;
+  for (const s of ["left", "right"]) {
+    const sh = get(`${s}Shoulder`), ua = get(`${s}UpperArm`), la = get(`${s}LowerArm`), hand = get(`${s}Hand`);
+    if (sh === undefined || ua === undefined || la === undefined || hand === undefined) continue;
+    // a chain shoulder -> upper arm -> lower arm -> hand, with the upper arm joint far below the shoulder joint
+    if (parent.get(ua) !== sh || parent.get(la) !== ua || parent.get(hand) !== la) continue;
+    if ((W[sh][13] - W[ua][13]) / span < 0.1) continue;
+    set(`${s}Shoulder`, undefined);
+    set(`${s}UpperArm`, sh);
+    set(`${s}LowerArm`, ua);
+    n++;
+  }
+  return n;
+}
+
 export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: number; rigged?: boolean } | undefined {
   const read = readGlb(buf);
   const json = read.json;
@@ -607,7 +650,8 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
   const height = modelHeight(json, bin);
   const scale = height !== undefined && (height < 0.6 || height > 4) ? TARGET_HEIGHT / height : undefined;
   const rig = (empty1 || empty0) && bin !== undefined && needsRig(json as unknown as RigGltf);
-  if (!empty1 && !empty0 && scale === undefined) return undefined;
+  const shifted = !empty1 && !empty0 ? fixShiftedArms(json) : 0;
+  if (!empty1 && !empty0 && scale === undefined && !shifted) return undefined;
   if (scale !== undefined) rescale(json, scale);
   let bones = 0;
   if (rig) {
@@ -640,5 +684,5 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
     if (empty0) v0!.humanoid = { ...(v0!.humanoid ?? {}), humanBones: Object.entries(map).map(([b, node]) => ({ bone: toVrm0(b), node })) };
     bones = Object.keys(map).length;
   }
-  return { fixed: writeGlb(json, bin), bones, scale };
+  return { fixed: writeGlb(json, bin), bones: bones || shifted, scale };
 }

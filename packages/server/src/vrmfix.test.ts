@@ -235,4 +235,18 @@ describe("bones named by body part ('leg left thigh', 'arm right elbow', 'head n
     });
     expect(Object.values(named)).not.toContain("Weapon_18");
   });
+  it("remaps arms mapped one joint too far down (shoulder bone = upper arm, upper arm bone near the elbow)", async () => {
+    const { fixShiftedArms } = await import("./vrmfix.js");
+    const node = (name: string, t: number[], children?: number[]) => ({ name, translation: t, ...(children ? { children } : {}) });
+    // 0 head, 1 foot, 2 shoulder (y 1.5), 3 upper arm (y 1.27), 4 lower arm (y 1.1), 5 hand (y 0.9)
+    const nodes = [node("Head", [0, 1.68, 0]), node("Foot", [0.1, 0.1, 0]), node("Shoulder", [0.14, 1.5, 0], [3]), node("UpperArm", [0.05, -0.23, 0], [4]), node("LowerArm", [0.04, -0.17, 0], [5]), node("Hand", [0.08, -0.2, 0])];
+    const humanBones: Record<string, { node: number }> = { head: { node: 0 }, leftFoot: { node: 1 }, leftShoulder: { node: 2 }, leftUpperArm: { node: 3 }, leftLowerArm: { node: 4 }, leftHand: { node: 5 } };
+    const json = { asset: { version: "2.0" }, nodes, extensions: { VRMC_vrm: { humanoid: { humanBones } } } } as never;
+    expect(fixShiftedArms(json)).toBe(1);
+    expect(humanBones.leftUpperArm.node).toBe(2);
+    expect(humanBones.leftLowerArm.node).toBe(3);
+    expect(humanBones.leftHand.node).toBe(5);
+    expect(humanBones.leftShoulder).toBeUndefined();
+    expect(fixShiftedArms(json)).toBe(0); // a normal arm is left alone
+  });
 });

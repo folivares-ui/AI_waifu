@@ -545,7 +545,8 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
 
   // Arms: what sticks out sideways (beyond the hair and the torso), above the waist.
   const armLine = (side: number) => {
-    const pts = all.filter((p) => (p[0] - cx) * side > 0.17 * H && p[1] > Y(0.45));
+    // (not above the shoulders: hair sticking out to the side there, like pigtails, is not an arm)
+    const pts = all.filter((p) => (p[0] - cx) * side > 0.17 * H && p[1] > Y(0.45) && p[1] < Y(0.83));
     if (pts.length < 20) throw new Error("no se encuentran los brazos (el modelo debe estar en pose T o A)");
     // (through the middle of each slice across the arm: a wide sleeve or cape would tilt a plain fit of all its
     // points towards the front or back)
