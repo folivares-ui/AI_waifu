@@ -99,6 +99,10 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
     let torso: TorsoGuard | undefined;
     let armLift = { left: 0, right: 0 };
     let autoRigged = false; // skeleton made by the app (see the shoulder sharing in the loop)
+    // Eyelid bones the app adds to models whose eyes and lashes are separate pieces (no face rig).
+    type Lid = [THREE.Object3D, THREE.Vector3, THREE.Vector3]; // bone, rest position, her 'up' in the parent's space (per metre)
+    let lids: { eyes: Lid[]; upper: Lid[]; lower: Lid[]; h: number } | undefined;
+    const lidCur = { close: 0, raise: 0, wide: 0 };
     /** Extra outward opening of the hanging arms per mood, measured on her body at load. */
     const clearance: Partial<Record<Emotion, { left: number; right: number }>> = {};
     let voiceLevelSmooth = 0;
@@ -174,6 +178,24 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         setToonBrightness(v, live.current.look?.brightness ?? 1);
         rig = BoneFaceRig.detect(v); // must run in the rest pose
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
+        lids = undefined;
+        if (autoRigged && !rig) {
+          v.scene.updateMatrixWorld(true);
+          const rest = (o: THREE.Object3D | null | undefined): Lid[] => {
+            if (!o?.parent) return [];
+            const at = o.getWorldPosition(new THREE.Vector3());
+            const up = o.parent.worldToLocal(at.clone().add(new THREE.Vector3(0, 1, 0))).sub(o.parent.worldToLocal(at.clone()));
+            return [[o, o.position.clone(), up]];
+          };
+          const up = ["left", "right"].flatMap((s) => rest(v.scene.getObjectByName(`rig_${s}UpperLid`)));
+          const lo = ["left", "right"].flatMap((s) => rest(v.scene.getObjectByName(`rig_${s}LowerLid`)));
+          const eyes = ["leftEye", "rightEye"].flatMap((n) => rest(v.humanoid.getRawBoneNode(n as never)));
+          if (up.length === 2 && lo.length === 2) {
+            const w = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+            const h = (w(up[0][0]).y - w(lo[0][0]).y + w(up[1][0]).y - w(lo[1][0]).y) / 2;
+            if (h > 0.003 && h < 0.1) lids = { eyes, upper: up, lower: lo, h };
+          }
+        }
         armLift = measureArmLift(v); // A-pose models: lift the arms back to the T-pose the poses are written for
         torso = live.current.motion?.armGuard === false ? undefined : TorsoGuard.measure(v); // her real body shape, so the arms never go through it (not for a wide robe: it would push the arms out of its sleeves)
         armPoses = solveArmPoses(v, torso, armLift.left); // hands on the hips, at the chin... for her proportions, outside her body
@@ -233,6 +255,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       if (!vrm) return renderer.render(scene, camera);
       const p = live.current;
       const pose = POSES[p.emotion];
+      // Dev hook: the face follows the emotion forced for the body too.
+      const faceEmotion = (import.meta.env.DEV ? (window as unknown as { __bodyEmotion?: Emotion }).__bodyEmotion : undefined) ?? p.emotion;
       let voiceLevel = 0;
 
       // Targets
@@ -259,19 +283,42 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           nextBlink = t + 2 + Math.random() * 3.5;
         }
       }
-      // A skeleton made by the app with eye bones but no face rig (eyes as separate pieces in front of the face):
-      // a blink flattens the eyes for a moment.
-      if (autoRigged && !rig) {
-        for (const n of ["leftEye", "rightEye"]) {
-          const e = vrm.humanoid.getRawBoneNode(n as never);
-          if (e) e.scale.y = 1 - 0.9 * Math.max(0, target.blink ?? 0);
-        }
-      }
       // Being petted: the reaction is layered on top of her current emotion while it lasts.
       const re = reaction ? REACTIONS[reaction.region] : undefined;
       const env = reaction ? envelope(t, reaction.start, reaction.lastActive) : 0;
       if (reaction && env === 0 && t > reaction.start + 1) reaction = undefined;
       if (re && env > 0) for (const [n, w] of Object.entries(re.expr)) target[n] = Math.max(target[n] ?? 0, w * env);
+      // A skeleton made by the app with eye bones but no face rig (eyes as separate pieces in front of the face).
+      if (autoRigged && !rig) {
+        const blink = Math.max(0, target.blink ?? 0);
+        if (lids) {
+          // Eyelids from the lash strips: blinks, smiling or narrowed eyes, wide-open surprise.
+          const want: Partial<Record<Channel, number>> = { ...RIG_POSES[faceEmotion] };
+          if (re && env > 0) for (const [c, w] of Object.entries(re.rig)) want[c as Channel] = Math.max(want[c as Channel] ?? 0, (w ?? 0) * env);
+          const smile = want.eyeSmile ?? 0, squint = want.squint ?? 0, wide = want.eyeWide ?? 0;
+          const k = Math.min(1, dt * 6);
+          lidCur.close = lerp(lidCur.close, 0.55 * smile + 0.35 * squint, k);
+          lidCur.raise = lerp(lidCur.raise, 0.35 * smile + 0.15 * squint, k);
+          lidCur.wide = lerp(lidCur.wide, wide, k);
+          const raise = lidCur.raise;
+          // Blink only the gap that is still open.
+          const close = Math.min(1 - raise, Math.max(0, lidCur.close - 0.15 * lidCur.wide) + blink * (1 - raise - lidCur.close));
+          const h = lids.h;
+          // Moves along her own 'up' (follows the head when it tilts).
+          const shift = ([o, r, up]: Lid, dy: number) => o.position.copy(r).addScaledVector(up, dy);
+          for (const l of lids.upper) shift(l, -close * h + 0.12 * lidCur.wide * h);
+          for (const l of lids.lower) shift(l, raise * h);
+          for (const l of lids.eyes) {
+            l[0].scale.y = Math.max(0.05, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
+            shift(l, ((raise - close) * h) / 2);
+          }
+        } else {
+          for (const n of ["leftEye", "rightEye"]) {
+            const e = vrm.humanoid.getRawBoneNode(n as never);
+            if (e) e.scale.y = 1 - 0.9 * blink;
+          }
+        }
+      }
       for (const n of EXPR_NAMES) {
         const fast = n === "aa" || n === "oh" || n === "ih" || n === "blink";
         cur[n] = lerp(cur[n], target[n], Math.min(1, dt * (fast ? 22 : 6)));
@@ -279,7 +326,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       }
 
       if (rig) {
-        const want: Partial<Record<Channel, number>> = { ...RIG_POSES[p.emotion] };
+        const want: Partial<Record<Channel, number>> = { ...RIG_POSES[faceEmotion] };
         if (re && env > 0) {
           // The touch reaction wins over the mood (smile vs frown would fight otherwise).
           for (const c of CHANNEL_NAMES) if (want[c] && !(c in re.rig)) want[c] = (want[c] ?? 0) * (1 - env);

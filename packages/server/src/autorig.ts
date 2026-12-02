@@ -725,6 +725,21 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       allPieces.push({ prim: p, verts, top, bottom, headPart: top > Y(0.9) || bottom > headY + 0.01 * H });
     }
   }
+  // The skin as one piece (face and neck joined to the arms and hands, e.g. Columbina's model): it reaches the
+  // top of the head, but it is not hair. A piece that wraps both forearms is body: the head moves what is above
+  // the head joint, the rest is skinned like the body (arms, shoulders, neck).
+  const wrapsForearm = (pc: { prim: { pos: V3[] }; verts: number[] }, a: ReturnType<typeof armLine>) => {
+    const span = dot(sub(a.wrist, a.elbow), a.d);
+    let n = 0;
+    for (const i of pc.verts) {
+      const q = sub(pc.prim.pos[i], a.elbow);
+      const t = dot(q, a.d);
+      if (t > 0.1 * span && t < 0.9 * span && len(sub(q, scale(a.d, t))) < 0.03 * H) n++;
+    }
+    return n >= 20;
+  };
+  const bodySkin = new Set(allPieces.filter((pc) => pc.headPart && wrapsForearm(pc, armL) && wrapsForearm(pc, armR)));
+  for (const pc of bodySkin) pc.headPart = false;
 
   // Eyes: a mirrored pair of openings in the face (pieces of the head), at eye height.
   const eyeHoles: { c: V3; w: number; box: number[] }[] = [];
@@ -760,6 +775,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // pieces of the head at eye height, towards the front. They (and what lies on them: highlights) turn with the
   // eye bones, so she can look around.
   const eyePieces = new Map<Piece, "leftEye" | "rightEye">();
+  const eyeBoxes: { bone: "leftEye" | "rightEye"; box: number[]; z: number }[] = [];
   if (!eyePair) {
     const hx = J.head[0];
     const small = allPieces
@@ -790,6 +806,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       for (const [e, bone] of [[bestPair[0], "leftEye"], [bestPair[1], "rightEye"]] as const) {
         for (const o of small) if (o.c[0] >= e.box[0] && o.c[0] <= e.box[1] && o.c[1] >= e.box[2] && o.c[1] <= e.box[3]) eyePieces.set(o.pc, bone);
         eyePieces.set(e.pc, bone);
+        eyeBoxes.push({ bone, box: e.box, z: e.c[2] });
       }
       eyePair = [[eyePair[0][0], eyePair[0][1], eyePair[0][2] + 0.012 * H], [eyePair[1][0], eyePair[1][1], eyePair[1][2] + 0.012 * H]]; // (centre of the eyeball: just behind)
     }
@@ -839,16 +856,72 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   });
   const hairBones = chains.flatMap((c) => c.names);
 
-  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones];
+  // Eyelids for eyes made of separate pieces (they have no lids of their own: the lashes above and below them are
+  // thin strips on the face). The strips of lashes just above each eye get a bone, and those just below another:
+  // the app brings them together to close the eye (blink, smiling eyes, a squint) while the eye flattens under
+  // them, instead of only squashing the eye.
+  const lidPieces = new Map<Piece, string>();
+  const lidBones: string[] = [];
+  for (const { bone, box, z } of eyeBoxes) {
+    const side = bone === "leftEye" ? "left" : "right";
+    const w = box[1] - box[0], h = box[3] - box[2], cyE = (box[2] + box[3]) / 2;
+    for (const [lid, lo, hi] of [["UpperLid", cyE + 0.2 * h, box[3] + 0.5 * h], ["LowerLid", box[2] - 0.5 * h, cyE - 0.2 * h]] as const) {
+      const found: { pc: (typeof allPieces)[number]; c: V3 }[] = [];
+      for (const pc of allPieces) {
+        if (!pc.headPart || eyePieces.has(pc) || pc.verts.length > 200) continue;
+        const P = pc.verts.map((i) => pc.prim.pos[i]);
+        const c: V3 = [0, 1, 2].map((k) => P.reduce((a, q) => a + q[k], 0) / P.length) as V3;
+        if (c[0] < box[0] - 0.4 * w || c[0] > box[1] + 0.4 * w || c[1] < lo || c[1] > hi || c[2] < z - 0.01 * H) continue;
+        const xs = P.map((q) => q[0]);
+        if (Math.max(...xs) - Math.min(...xs) > 2 * w) continue; // (not a strip across the face)
+        found.push({ pc, c });
+      }
+      if (!found.length) continue;
+      const name = `${side}${lid}`;
+      J[name] = [0, 1, 2].map((k) => found.reduce((a, f) => a + f.c[k], 0) / found.length) as V3;
+      PARENTS[name] = "head";
+      lidBones.push(name);
+      for (const f of found) lidPieces.set(f.pc, name);
+    }
+  }
+
+  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones, ...lidBones];
   const bi = new Map<string, number>(bones.map((b, i) => [b, i]));
 
+  // (an arm hanging by the body: its sleeve, which the line through the middle of the arm reaches less well, is
+  // taken whole, up to the gap between it and the body)
+  const armRadius = (a: ReturnType<typeof armLine>, t: number) => (a.hanging ? 0.053 : 0.045) * H + 0.025 * H * smooth(1 - t / (0.08 * H)); // wider at the shoulder (sleeves), not the chest
+  const LOOSE = 0.03;
+  // A piece is loose cloth around an arm when, along the arm, it lies on the arm and also, with no gap, just
+  // beyond it (a fitted sleeve or the torso leave a gap there).
+  const looseOn = (pc: { prim: { pos: V3[] }; verts: number[] }, a: ReturnType<typeof armLine>, side: number) => {
+    const tW = dot(sub(a.wrist, a.shoulder), a.d);
+    let on = 0, band = 0;
+    for (const i of pc.verts) {
+      const q = pc.prim.pos[i];
+      if ((q[0] - cx) * side < 0.05 * H) continue;
+      const v = sub(q, a.shoulder);
+      const t = dot(v, a.d);
+      if (t < 0.25 * tW || t > 1.1 * tW) continue;
+      const r = len(sub(v, scale(a.d, t)));
+      const rad = armRadius(a, t);
+      if (r < rad) on++;
+      else if (r < rad + LOOSE * H) band++;
+    }
+    return on >= 20 && band >= 0.3 * on;
+  };
+
   // ---------- weights ----------
-  const weightsOf = (p: V3, part: number): [string, number][] => {
+  const weightsOf = (p: V3, part: number, loose?: { left: boolean; right: boolean }, feetJoined = false, skin = false, lid?: string): [string, number][] => {
     const headPart = part === 1 || part === 2;
     const w = new Map<string, number>();
     const put = (b: string, v: number) => v > 0 && w.set(b, (w.get(b) ?? 0) + v);
     if (part === 4 || part === 5) {
       put(part === 4 ? "leftEye" : "rightEye", 1);
+      return [...w];
+    }
+    if (lid) {
+      put(lid, 1);
       return [...w];
     }
     if (part === 2 && chains.length && p[1] < rootY + 0.02 * H) {
@@ -917,10 +990,14 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       if ((p[0] - cx) * side < 0.05 * H) continue;
       const t = dot(sub(p, a.shoulder), a.d);
       const r = len(sub(sub(p, a.shoulder), scale(a.d, t)));
-      // (an arm hanging by the body: its sleeve, which the line through the middle of the arm reaches less well, is
-      // taken whole, up to the gap between it and the body)
-      const radius = (a.hanging ? 0.053 : 0.045) * H + 0.025 * H * smooth(1 - t / (0.08 * H)); // wider at the shoulder (sleeves), not the chest
-      if (t < -0.03 * H || r > radius) continue;
+      // (the skin piece of arms, neck and face has no torso below the shoulders: all of it there is arm and hand,
+      // the back of a hand that rests against the hip included)
+      const radius = armRadius(a, t) * (skin ? 1.6 : 1);
+      // (loose cloth around the arm, a shawl or cape with no gap between what lies on the arm and what hangs
+      // beside it: it goes over to the arm gradually, so it bends instead of tearing apart along a line)
+      const lo = loose?.[s] ? LOOSE * H : 0;
+      if (t < -0.03 * H || r > radius + lo) continue;
+      const fall = lo ? smooth((radius + lo - r) / (2 * lo)) : 1;
       const tE = dot(sub(a.elbow, a.shoulder), a.d);
       const tW = dot(sub(a.wrist, a.shoulder), a.d);
       // body -> arm over the whole shoulder (a short blend creases and stretches the skin as the arm comes down)
@@ -928,9 +1005,10 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // arm), but it is torso
       const lateral = (p[0] - cx) * side;
       const beside = smooth((lateral - 0.065 * H) / (0.045 * H));
-      const toArm = smooth((t + 0.03 * H) / (0.08 * H)) * beside;
+      const toArm = smooth((t + 0.03 * H) / (0.08 * H)) * beside * fall;
       const e = smooth((t - tE + 0.02 * H) / (0.04 * H));
-      const h = smooth((t - tW + 0.012 * H) / (0.024 * H));
+      // (loose cloth past the wrist hangs from the forearm: it does not bend with the hand and fingers)
+      const h = lo ? 0 : smooth((t - tW + 0.012 * H) / (0.024 * H));
       put(`${s}UpperArm`, toArm * (1 - e));
       put(`${s}LowerArm`, toArm * e * (1 - h));
       const fingers = (s === "left" ? handL : handR);
@@ -971,7 +1049,11 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const an = smooth((l.ankle[1] + 0.012 * H - p[1]) / (0.024 * H)); // 1 below the ankle
         put(`${s}UpperLeg`, onLeg * (1 - kn));
         put(`${s}LowerLeg`, onLeg * kn * (1 - an));
-        put(`${s}Foot`, onLeg * an);
+        // (feet that touch in the middle, toes together: right at the middle each foot takes a share of the
+        // other, so moving one leg does not pull the touching points apart)
+        const own = feetJoined ? 0.5 + 0.5 * smooth(Math.abs(p[0] - cx) / (0.012 * H)) : 1;
+        put(`${s}Foot`, onLeg * an * own);
+        if (own < 1) put(`${side > 0 ? "right" : "left"}Foot`, onLeg * an * (1 - own));
       }
       if (onLeg < 1) put("hips", 1 - onLeg);
       return [...w];
@@ -1035,6 +1117,45 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     const away = below.filter((i) => legDist(pc.prim.pos[i]) > 0.075 * H).length;
     return away / below.length > 0.25;
   };
+  // Loose cloth around the arms, and the narrow trims along its edges (a separate piece, often another material,
+  // lying on it: it must bend the same way).
+  const looseOf = new Map<unknown, Map<number, { left: boolean; right: boolean }>>();
+  const loosePieces: { pc: (typeof allPieces)[number]; l: { left: boolean; right: boolean }; box: number[] }[] = [];
+  const boxOf = (pc: (typeof allPieces)[number]) => {
+    const P = pc.verts.map((i) => pc.prim.pos[i]);
+    return [0, 1, 2].flatMap((k) => [Math.min(...P.map((q) => q[k])), Math.max(...P.map((q) => q[k]))]);
+  };
+  const setLoose = (pc: (typeof allPieces)[number], l: { left: boolean; right: boolean }) => {
+    const m = looseOf.get(pc.prim) ?? looseOf.set(pc.prim, new Map()).get(pc.prim)!;
+    for (const i of pc.verts) m.set(i, l);
+  };
+  for (const pc of allPieces) {
+    if (pc.headPart || eyePieces.has(pc) || bodySkin.has(pc)) continue;
+    const l = { left: looseOn(pc, armL, 1), right: looseOn(pc, armR, -1) };
+    if (!l.left && !l.right) continue;
+    setLoose(pc, l);
+    loosePieces.push({ pc, l, box: boxOf(pc) });
+  }
+  if (loosePieces.length) {
+    const near = new Map<string, true>();
+    const cell = 0.008 * H;
+    const key = (q: V3) => q.map((x) => Math.floor(x / cell)).join();
+    for (const { pc } of loosePieces) for (const i of pc.verts) near.set(key(pc.prim.pos[i]), true);
+    for (const pc of allPieces) {
+      if (pc.headPart || eyePieces.has(pc) || bodySkin.has(pc) || loosePieces.some((x) => x.pc === pc) || pc.verts.length > 400) continue;
+      const close = (q: V3) => {
+        const c = q.map((x) => Math.floor(x / cell));
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) if (near.has([c[0] + a, c[1] + b, c[2] + d].join())) return true;
+        return false;
+      };
+      const on = pc.verts.filter((i) => close(pc.prim.pos[i])).length;
+      if (on < 0.6 * pc.verts.length) continue;
+      const b = boxOf(pc);
+      const host = loosePieces.find((x) => b[0] >= x.box[0] - cell && b[1] <= x.box[1] + cell && b[2] >= x.box[2] - cell && b[3] <= x.box[3] + cell);
+      if (host) setLoose(pc, host.l);
+      else if (loosePieces.some((x) => x.l.left) && loosePieces.some((x) => x.l.right)) setLoose(pc, { left: true, right: true }); // a trim along both sides
+    }
+  }
   const skins = new Map<number, number>(); // mesh node -> skin
   for (const p of prims) {
     if (!skins.has(p.node)) {
@@ -1047,17 +1168,31 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       json.nodes[p.node].skin = json.skins.length - 1;
     }
     const part = new Uint8Array(p.pos.length); // 0 body, 1 head, 2 hanging hair, 3 drape (skirt, coat tails)
+    const lidOf = new Map<number, string>();
+    for (const [pc, name] of lidPieces) if (pc.prim === p) for (const i of pc.verts) lidOf.set(i, name);
+    const skinVerts = new Set<number>();
+    for (const pc of bodySkin) if (pc.prim === p) for (const i of pc.verts) skinVerts.add(i);
+    const joined = new Set<number>(); // pieces with both feet in them, touching in the middle
+    for (const pc of allPieces) {
+      if (pc.prim !== p || pc.headPart) continue;
+      const low = pc.verts.filter((i) => p.pos[i][1] < Math.max(legL.ankle[1], legR.ankle[1]) + 0.01 * H);
+      const side = (i: number) => Math.abs(p.pos[i][0] - cx) > 0.02 * H;
+      // (both feet, and a good part of it right at the middle: the feet are pressed together)
+      const mid = low.filter((i) => !side(i)).length;
+      if (low.some((i) => side(i) && p.pos[i][0] > cx) && low.some((i) => side(i) && p.pos[i][0] < cx) && mid > 0.3 * low.length) for (const i of pc.verts) joined.add(i);
+    }
     for (const pc of allPieces) {
       if (pc.prim !== p) continue;
       const eye = eyePieces.get(pc);
       if (eye) for (const i of pc.verts) part[i] = eye === "leftEye" ? 4 : 5;
       else if (pc.headPart) for (const i of pc.verts) part[i] = hairPiece(pc) ? 2 : 1;
+      else if (bodySkin.has(pc)) for (const i of pc.verts) part[i] = p.pos[i][1] > J.head[1] ? 1 : 0;
       else if (drape(pc)) for (const i of pc.verts) part[i] = 3;
     }
     const jb = Buffer.alloc(p.pos.length * 8);
     const wb = Buffer.alloc(p.pos.length * 16);
     p.pos.forEach((v, i) => {
-      const ws = weightsOf(v, part[i]).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const ws = weightsOf(v, part[i], looseOf.get(p)?.get(i), joined.has(i), skinVerts.has(i), lidOf.get(i)).sort((a, b) => b[1] - a[1]).slice(0, 4);
       const total = ws.reduce((s, [, x]) => s + x, 0) || 1;
       if (!ws.length) ws.push(["hips", 1]);
       ws.forEach(([b, x], k) => {

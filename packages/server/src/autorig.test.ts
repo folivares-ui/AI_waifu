@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue(arms: "A" | "hanging" = "A") {
+function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean } = {}) {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -31,6 +31,25 @@ function statue(arms: "A" | "hanging" = "A") {
   for (let x = -0.07; x <= 0.071; x += 0.02) for (let y = 0.6; y < 0.99; y += 0.05) box(x, x + 0.015, y, y + 0.05, -0.09, -0.065);
   arm(1);
   arm(-1);
+  if (extra.eyes) {
+    // eyes as separate pieces in front of a closed face, with thin strips of lashes above and below each
+    for (const side of [1, -1]) {
+      const bx = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => box(side > 0 ? x0 : -x1, side > 0 ? x1 : -x0, y0, y1, z0, z1);
+      bx(0.015, 0.04, 0.91, 0.93, 0.06, 0.065); // eye
+      bx(0.015, 0.04, 0.932, 0.936, 0.058, 0.062); // upper lashes
+      bx(0.015, 0.04, 0.904, 0.907, 0.058, 0.062); // lower lashes
+    }
+  }
+  if (extra.skinStrip) {
+    // the skin as one piece: a ribbon from one hand up the arm, over the head and down the other arm
+    const path: [number, number][] = [];
+    for (let k = 52; k >= 0; k--) path.push([0.113 + k * 0.00625, 0.79 - k * 0.003]);
+    path.push([0.06, 0.86], [0.03, 0.99], [-0.03, 0.99], [-0.06, 0.86]);
+    for (let k = 0; k <= 52; k++) path.push([-0.113 - k * 0.00625, 0.79 - k * 0.003]);
+    const b = pos.length / 3;
+    for (const [x, y] of path) for (const z of [-0.01, 0.01]) pos.push(x * H, y * H, z * H);
+    for (let k = 0; k + 1 < path.length; k++) idx.push(b + 2 * k, b + 2 * k + 1, b + 2 * k + 3, b + 2 * k, b + 2 * k + 3, b + 2 * k + 2);
+  }
   const posBuf = Buffer.alloc(pos.length * 4);
   pos.forEach((v, i) => posBuf.writeFloatLE(v, i * 4));
   const idxBuf = Buffer.alloc(idx.length * 4);
@@ -171,5 +190,42 @@ describe("arms hanging close to the body (a low A-pose)", () => {
     }
     expect(at("head")[1]).toBeGreaterThan(0.8);
     expect(at("head")[1]).toBeLessThan(0.95);
+  });
+});
+
+describe("models made of separate pieces", () => {
+  const mainBone = (glb: Buffer, x: number, y: number, z: number) => {
+    const { json, bin } = readGlb(glb);
+    const r = autoRig(JSON.parse(JSON.stringify(json)) as RigGltf, bin!);
+    const P = (json.accessors as { count: number }[])[0].count;
+    const posOf = (i: number) => [0, 1, 2].map((k) => bin!.readFloatLE(8 + (i * 3 + k) * 4));
+    const prim = r.json.meshes![0].primitives[0];
+    const acc = (n: number) => {
+      const a = r.json.accessors![n];
+      return r.json.bufferViews![a.bufferView!].byteOffset!;
+    };
+    const jo = acc(prim.attributes.JOINTS_0), wo = acc(prim.attributes.WEIGHTS_0);
+    let best = 0;
+    for (let i = 1; i < P; i++) if (Math.hypot(...posOf(i).map((v, k) => v - [x, y, z][k])) < Math.hypot(...posOf(best).map((v, k) => v - [x, y, z][k]))) best = i;
+    let k0 = 0;
+    for (let k = 1; k < 4; k++) if (r.bin.readFloatLE(8 + wo + (best * 4 + k) * 4) > r.bin.readFloatLE(8 + wo + (best * 4 + k0) * 4)) k0 = k;
+    const node = r.json.skins![0].joints[r.bin.readUInt16LE(8 + jo + (best * 4 + k0) * 2)];
+    return { name: (r.json.nodes![node] as { name?: string }).name ?? "", r };
+  };
+  it("the skin as one piece from the hands to the top of the head is skinned as a body, not as hanging hair", () => {
+    const { glb, H } = statue("A", { skinStrip: true });
+    const hand = mainBone(glb, 0.438 * H, 0.634 * H, 0.01 * H).name;
+    expect(hand).not.toMatch(/hair/);
+    expect(["rig_leftHand", "rig_leftLowerArm"]).toContain(hand);
+    expect(mainBone(glb, 0.03 * H, 0.99 * H, 0.01 * H).name).toBe("rig_head");
+  });
+  it("eyes in front of a closed face get eyelid bones from the strips of lashes above and below them", () => {
+    const { glb, H } = statue("A", { eyes: true });
+    const up = mainBone(glb, 0.03 * H, 0.936 * H, 0.062 * H);
+    const names = (up.r.json.nodes as { name?: string }[]).map((n) => n.name);
+    for (const n of ["rig_leftUpperLid", "rig_leftLowerLid", "rig_rightUpperLid", "rig_rightLowerLid"]) expect(names).toContain(n);
+    expect(up.name).toBe("rig_leftUpperLid");
+    expect(mainBone(glb, -0.03 * H, 0.904 * H, 0.062 * H).name).toBe("rig_rightLowerLid");
+    expect(mainBone(glb, 0.03 * H, 0.92 * H, 0.065 * H).name).toBe("rig_leftEye");
   });
 });
