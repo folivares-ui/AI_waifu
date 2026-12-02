@@ -65,5 +65,8 @@
     "tempo": 1.15,
     "bounce": 0.35,
     "fidget": 0.6
+  },
+  "look": {
+    "brightness": 0.72
   }
 }
