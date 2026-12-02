@@ -591,11 +591,31 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     if (d[0] * side < 0) d = scale(d, -1); // pointing out, towards the hand
     const tip = pts.reduce((a, b) => (dot(sub(b, c), d) > dot(sub(a, c), d) ? b : a));
     const along = (x: number) => add(c, scale(d, (x - c[0]) / (d[0] || 1e-6))); // point of the line at a given x
-    const shoulder = along(cx + side * 0.1 * H);
+    let shoulder = along(cx + side * 0.1 * H);
+    let hanging = false;
     const tipOnLine = add(c, scale(d, dot(sub(tip, c), d)));
     const wrist = sub(tipOnLine, scale(d, 0.085 * H));
+    if (shoulder[1] > Y(0.86)) {
+      // Arms hanging close to the body (a low A-pose): only the forearm sticks out beyond the torso, and its line,
+      // drawn back to the shoulder, lands above the head. The arm starts instead where the body widens below the
+      // neck (the top of the shoulders), at the body's middle depth; it runs straight from there to the wrist.
+      let top = Y(0.75);
+      for (let f = 0.86; f > 0.7; f -= 0.01) {
+        const band = all.filter((p) => Math.abs(p[1] - Y(f)) < 0.005 * H);
+        if (band.some((p) => Math.abs(p[0] - cx) > 0.12 * H)) {
+          top = Y(f + 0.01);
+          break;
+        }
+      }
+      const thighs = all.filter((p) => p[1] > Y(0.25) && p[1] < Y(0.35)).map((p) => p[2]).sort((a, b) => a - b);
+      const z = thighs.length ? thighs[Math.floor(thighs.length / 2)] : wrist[2];
+      shoulder = [cx + side * 0.1 * H, top, z];
+      d = sub(wrist, shoulder);
+      d = scale(d, 1 / len(d));
+      hanging = true;
+    }
     const elbow = lerp(shoulder, wrist, 0.48);
-    return { d, shoulder, elbow, wrist };
+    return { d, shoulder, elbow, wrist, hanging };
   };
   const armL = armLine(1); // +x: her left (facing +z)
   const armR = armLine(-1);
@@ -897,7 +917,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       if ((p[0] - cx) * side < 0.05 * H) continue;
       const t = dot(sub(p, a.shoulder), a.d);
       const r = len(sub(sub(p, a.shoulder), scale(a.d, t)));
-      const radius = 0.045 * H + 0.025 * H * smooth(1 - t / (0.08 * H)); // wider at the shoulder (sleeves), not the chest
+      // (an arm hanging by the body: its sleeve, which the line through the middle of the arm reaches less well, is
+      // taken whole, up to the gap between it and the body)
+      const radius = (a.hanging ? 0.053 : 0.045) * H + 0.025 * H * smooth(1 - t / (0.08 * H)); // wider at the shoulder (sleeves), not the chest
       if (t < -0.03 * H || r > radius) continue;
       const tE = dot(sub(a.elbow, a.shoulder), a.d);
       const tW = dot(sub(a.wrist, a.shoulder), a.d);

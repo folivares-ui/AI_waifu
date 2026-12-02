@@ -607,7 +607,16 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
     const a = z(`${s}UpperArm`), b = z(`${s}LowerArm`);
     return a !== undefined && b !== undefined && Math.abs(a - b) / H > 0.12;
   });
-  return headLow && (eyesHigh || armSwap);
+  // An upper arm of no length (elbow joint on the shoulder joint, the hand well away) on both sides, with the
+  // shoulders above the neck joint: the joints were dropped in the wrong places, so bending an arm folds the sleeve.
+  const p = (b: string) => (hb[b] !== undefined ? [W[hb[b]][12], W[hb[b]][13], W[hb[b]][14]] : undefined);
+  const dist = (a?: number[], b?: number[]) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / H : NaN);
+  const flatArms = (["left", "right"] as const).every(
+    (s) => dist(p(`${s}UpperArm`), p(`${s}LowerArm`)) < 0.01 && dist(p(`${s}LowerArm`), p(`${s}Hand`)) > 0.05,
+  );
+  const neckY = y("neck"), shY = y("leftShoulder") ?? y("rightShoulder");
+  const neckLow = neckY !== undefined && shY !== undefined && (shY - neckY) / H > 0.05;
+  return (headLow && (eyesHigh || armSwap)) || (flatArms && neckLow);
 }
 
 /**

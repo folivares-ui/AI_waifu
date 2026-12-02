@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue() {
+function statue(arms: "A" | "hanging" = "A") {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -13,10 +13,11 @@ function statue() {
     for (const f of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) idx.push(b + f[0], b + f[1], b + f[2], b + f[0], b + f[2], b + f[3]);
   };
   // arms as a chain of small boxes sloping down from the shoulders (A-pose)
+  // ("hanging": close to the body, the upper arm out a little and the forearm hanging almost straight down)
   const arm = (side: number) => {
     for (let k = 0; k < 14; k++) {
-      const x = 0.1 + k * 0.025;
-      const y = 0.79 - k * 0.012;
+      const x = arms === "A" ? 0.1 + k * 0.025 : 0.1 + Math.min(k, 5) * 0.02 + Math.max(0, k - 5) * 0.006;
+      const y = arms === "A" ? 0.79 - k * 0.012 : 0.79 - Math.min(k, 5) * 0.02 - Math.max(0, k - 5) * 0.03;
       box(side > 0 ? x : -x - 0.026, side > 0 ? x + 0.026 : -x, y - 0.02, y + 0.02, -0.02, 0.02);
     }
   };
@@ -135,5 +136,40 @@ describe("rigging a model that has no skeleton", () => {
     expect(Math.abs(W[hb2.head.node][13] - headY)).toBeLessThan(0.02 * H); // the head joint is back where the head is
     expect(back.skins!.length).toBe(1); // only the new skeleton
     expect(fixVrm(r.fixed)).toBeUndefined();
+  });
+  it("also when both upper arms have no length and the shoulders are above the neck joint", () => {
+    const { glb, H } = statue();
+    const { json, bin } = readGlb(fixVrm(glb)!.fixed);
+    const hb = json.extensions!.VRMC_vrm!.humanoid!.humanBones!;
+    const nodes = json.nodes as { translation?: number[] }[];
+    // as the "rigged" Chisa file came: each elbow joint on its shoulder joint, the neck joint down in the chest
+    for (const s of ["left", "right"]) nodes[hb[`${s}LowerArm`].node].translation = [0, 0, 0];
+    nodes[hb.neck.node].translation![1] -= 0.12 * H;
+    expect(brokenRig(json, bin!)).toBe(true);
+    // (a correct skeleton with a short upper arm, or the neck alone low, is left alone)
+    const ok = readGlb(fixVrm(glb)!.fixed);
+    const okNodes = ok.json.nodes as { translation?: number[] }[];
+    okNodes[ok.json.extensions!.VRMC_vrm!.humanoid!.humanBones!.neck.node].translation![1] -= 0.12 * H;
+    expect(brokenRig(ok.json, ok.bin!)).toBe(false);
+  });
+});
+
+describe("arms hanging close to the body (a low A-pose)", () => {
+  it("start at the shoulders, not where the forearm's line would put them", () => {
+    const { glb, H } = statue("hanging");
+    const json = readGlb(fixVrm(glb)!.fixed).json;
+    const hb = json.extensions!.VRMC_vrm!.humanoid!.humanBones!;
+    const W = worldMatrices(json);
+    const at = (b: string) => [W[hb[b].node][12] / H, W[hb[b].node][13] / H];
+    for (const [s, side] of [["left", 1], ["right", -1]] as const) {
+      const [x, y] = at(`${s}UpperArm`);
+      expect(Math.abs(y - 0.8)).toBeLessThan(0.03); // the top of the shoulders, not above the head
+      expect(x * side).toBeGreaterThan(0.05);
+      const [hx, hy] = at(`${s}Hand`);
+      expect(hy).toBeLessThan(0.6); // the wrist is down by the hips
+      expect(hx * side).toBeGreaterThan(0.2);
+    }
+    expect(at("head")[1]).toBeGreaterThan(0.8);
+    expect(at("head")[1]).toBeLessThan(0.95);
   });
 });
