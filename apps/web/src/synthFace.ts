@@ -1130,6 +1130,15 @@ export class SynthFace {
       expressive,
     );
     if (!res) return undefined;
+    // Eyelid bones made by the app (eyes and lashes as separate pieces in front of the face): those close the
+    // eyes; only the mouth comes from here (the eye openings found in the skin are not the real ones).
+    if (vrm.scene.getObjectByName("rig_leftUpperLid") && vrm.scene.getObjectByName("rig_rightUpperLid")) {
+      res.upper.fill(undefined);
+      res.lower.fill(undefined);
+      res.curtains = [];
+      for (const c of Object.keys(res.extra)) if (c === EYE_HIDE || c.startsWith(EYE_CLIP)) delete res.extra[c];
+      res.info.eyes = 0;
+    }
     if (import.meta.env?.DEV) console.info(`[avatar] synthesized face: ${JSON.stringify(res.info)}`);
 
     // Install: displacements back from the face frame to each mesh's own geometry space.

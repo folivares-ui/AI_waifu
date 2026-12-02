@@ -193,7 +193,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
         lids = undefined;
         jaw = undefined;
-        if (autoRigged && !rig) {
+        // (the face rig may have only a mouth, made from the mesh: the app's eyelid bones then close the eyes)
+        if (autoRigged && !rig?.channels.has("blink")) {
           v.scene.updateMatrixWorld(true);
           const rest = (o: THREE.Object3D | null | undefined): Lid[] => {
             if (!o?.parent) return [];
@@ -206,14 +207,17 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           const eyes = ["leftEye", "rightEye"].flatMap((n) => rest(v.humanoid.getRawBoneNode(n as never)));
           const j = rest(v.scene.getObjectByName("rig_jaw"));
           const eyeL = v.humanoid.getRawBoneNode("leftEye"), eyeR = v.humanoid.getRawBoneNode("rightEye");
-          if (j.length && eyeL && eyeR) {
+          if (!rig && j.length && eyeL && eyeR) {
             // (how far it drops, from the size of her face: the distance between her eyes)
             const d = eyeL.getWorldPosition(new THREE.Vector3()).distanceTo(eyeR.getWorldPosition(new THREE.Vector3()));
             if (d > 0.01 && d < 0.3) jaw = { bone: j[0], drop: 0.15 * d };
           }
           if (up.length === 2 && lo.length === 2) {
             const w = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
-            const h = (w(up[0][0]).y - w(lo[0][0]).y + w(up[1][0]).y - w(lo[1][0]).y) / 2;
+            // how far the upper lid comes down: to the lower lashes, but no further than as far below the eye's middle
+            // as it starts above it (lower lashes drawn well under the eye: Android 21)
+            const gap = (i: number) => Math.min(w(up[i][0]).y - w(lo[i][0]).y, eyes.length === 2 ? 2 * (w(up[i][0]).y - w(eyes[i][0]).y) : Infinity);
+            const h = (gap(0) + gap(1)) / 2;
             if (h > 0.003 && h < 0.1) {
               // skin over the shut eye (the face behind it can be painted as the white of the eye)
               const head = v.humanoid.getRawBoneNode("head");
@@ -326,7 +330,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       if (reaction && env === 0 && t > reaction.start + 1) reaction = undefined;
       if (re && env > 0) for (const [n, w] of Object.entries(re.expr)) target[n] = Math.max(target[n] ?? 0, w * env);
       // A skeleton made by the app with eye bones but no face rig (eyes as separate pieces in front of the face).
-      if (autoRigged && !rig) {
+      if (autoRigged && (lids || jaw)) {
         const blink = Math.max(0, target.blink ?? 0);
         if (lids) {
           // Eyelids from the lash strips: blinks, smiling or narrowed eyes, wide-open surprise.
@@ -346,7 +350,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           for (const l of lids.upper) shift(l, -close * h + 0.12 * lidCur.wide * h);
           for (const l of lids.lower) shift(l, raise * h);
           for (const l of lids.eyes) {
-            l[0].scale.y = Math.max(0.05, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
+            l[0].scale.y = Math.max(0.01, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
             shift(l, ((raise - close) * h) / 2);
           }
           for (const sh of lids.sheets) sh.apply(close, -close * h + 0.12 * lidCur.wide * h, ((raise - close) * h) / 2);

@@ -816,7 +816,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       const ys = verts.map((i) => p.pos[i][1]);
       const top = maxOf(ys);
       const bottom = minOf(ys);
-      allPieces.push({ prim: p, verts, top, bottom, headPart: top > Y(0.9) || bottom > headY + 0.01 * H });
+      allPieces.push({ prim: p, verts, top, bottom, headPart: top > Y(0.9) || bottom > headY + 0.01 * H || (bottom > headY && top - bottom < 0.05 * H) });
     }
   }
   // The skin as one piece (face and neck joined to the arms and hands, e.g. Columbina's model): it reaches the
@@ -898,7 +898,12 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       eyePair = [bestPair[0].c, bestPair[1].c];
       // the eye pieces, and small pieces lying within them (iris, highlights)
       for (const [e, bone] of [[bestPair[0], "leftEye"], [bestPair[1], "rightEye"]] as const) {
-        for (const o of small) if (o.c[0] >= e.box[0] && o.c[0] <= e.box[1] && o.c[1] >= e.box[2] && o.c[1] <= e.box[3]) eyePieces.set(o.pc, bone);
+        for (const o of small) {
+          if (!(o.c[0] >= e.box[0] && o.c[0] <= e.box[1] && o.c[1] >= e.box[2] && o.c[1] <= e.box[3])) continue;
+          // (a piece wider than the eye and off its middle is a lid or lash strip over it, not part of the eye)
+          if (o.w > e.w * 1.5 && Math.abs(o.c[1] - e.c[1]) > 0.25 * e.hh) continue;
+          eyePieces.set(o.pc, bone);
+        }
         eyePieces.set(e.pc, bone);
         eyeBoxes.push({ bone, box: e.box, z: e.c[2] });
       }
@@ -959,6 +964,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   for (const { bone, box, z } of eyeBoxes) {
     const side = bone === "leftEye" ? "left" : "right";
     const w = box[1] - box[0], h = box[3] - box[2], cyE = (box[2] + box[3]) / 2;
+    // (the widest piece of the eye: an eye white around a small iris; lash strips span it)
+    let wEye = w;
+    for (const [pc, b] of eyePieces) if (b === bone) { const xs = pc.verts.map((i) => pc.prim.pos[i][0]); wEye = Math.max(wEye, maxOf(xs) - minOf(xs)); }
     for (const [lid, lo, hi] of [["UpperLid", cyE + 0.2 * h, box[3] + 0.5 * h], ["LowerLid", box[2] - 0.5 * h, cyE - 0.2 * h]] as const) {
       const found: { pc: (typeof allPieces)[number]; c: V3 }[] = [];
       for (const pc of allPieces) {
@@ -967,7 +975,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const c: V3 = [0, 1, 2].map((k) => P.reduce((a, q) => a + q[k], 0) / P.length) as V3;
         if (c[0] < box[0] - 0.4 * w || c[0] > box[1] + 0.4 * w || c[1] < lo || c[1] > hi || c[2] < z - 0.01 * H) continue;
         const xs = P.map((q) => q[0]);
-        if (maxOf(xs) - minOf(xs) > 2 * w) continue; // (not a strip across the face)
+        if (maxOf(xs) - minOf(xs) > 2 * wEye) continue; // (not a strip across the face)
         found.push({ pc, c });
       }
       if (!found.length) continue;

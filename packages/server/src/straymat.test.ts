@@ -45,7 +45,7 @@ function model(quads: [number, number, number, number, number, number, number, n
 
 /** Materials of the triangles of each mesh. */
 const matsOf = (json: RigGltf, bin: Buffer) =>
-  json.meshes!.map((m) => (m.primitives as { material: number; indices: number }[]).map((p) => [p.material, readAcc(json, bin, p.indices).length / 3]));
+  json.meshes!.map((m) => (m.primitives as unknown as { material: number; indices: number }[]).map((p) => [p.material, readAcc(json, bin, p.indices).length / 3]));
 
 describe("hair exported with the body's material", () => {
   // body (material 0): a big mesh at u < 0.5; hair (material 1) at u 0.6..0.9, high up
