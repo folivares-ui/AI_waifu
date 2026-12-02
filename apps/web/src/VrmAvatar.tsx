@@ -3,12 +3,13 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
-import { addSpringChains, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, setToonBrightness, standUpright, toonify } from "./avatarFixups";
+import { addSpringChains, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
 import { solveArmPoses, type ArmSolutions } from "./armIK";
 import { TorsoGuard } from "./torsoGuard";
 import { measureArmLift } from "./restPose";
+import { LidSheet } from "./lidSheet";
 import { BoneFaceRig, CHANNEL_NAMES, RIG_POSES, type Channel } from "./boneFace";
 import { REACTIONS, StrokeTracker, TouchMap, envelope } from "./petting";
 
@@ -24,6 +25,10 @@ export interface AvatarProps {
   hiddenParts?: string[];
   /** Called once the model is loaded, with the names of its parts. */
   onParts?: (parts: string[]) => void;
+  /** Colours chosen for parts (part name -> "#rrggbb"); the others keep their own. */
+  partColors?: Record<string, string>;
+  /** Called once the model is loaded, with each part's own colour. */
+  onPartColors?: (colors: Record<string, string>) => void;
   /** How lively this character's body is (soul "motion"). */
   motion?: MotionStyle;
   /** How her model is drawn (soul "look"). */
@@ -68,9 +73,12 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
   useEffect(applyHidden, [props.hiddenParts]);
   // Per-character brightness (converted models), also when it arrives after the model.
   const model = useRef<VRM | undefined>(undefined);
-  useEffect(() => {
-    if (model.current) setToonBrightness(model.current, props.look?.brightness ?? 1);
-  }, [props.look?.brightness]);
+  const applyLook = () => {
+    if (!model.current) return;
+    setPartColors(parts.current, live.current.partColors ?? {});
+    setToonBrightness(model.current, live.current.look?.brightness ?? 1);
+  };
+  useEffect(applyLook, [props.look?.brightness, props.partColors]);
 
   useEffect(() => {
     const el = host.current!;
@@ -101,7 +109,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
     let autoRigged = false; // skeleton made by the app (see the shoulder sharing in the loop)
     // Eyelid bones the app adds to models whose eyes and lashes are separate pieces (no face rig).
     type Lid = [THREE.Object3D, THREE.Vector3, THREE.Vector3]; // bone, rest position, her 'up' in the parent's space (per metre)
-    let lids: { eyes: Lid[]; upper: Lid[]; lower: Lid[]; h: number } | undefined;
+    let lids: { eyes: Lid[]; upper: Lid[]; lower: Lid[]; h: number; sheets: LidSheet[] } | undefined;
     const lidCur = { close: 0, raise: 0, wide: 0 };
     // A jaw bone the app adds to such models when their lips have a slit between them: it opens her mouth to speak.
     let jaw: { bone: Lid; drop: number } | undefined;
@@ -178,6 +186,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         applyHidden();
         live.current.onParts?.([...parts.current.keys()]);
         const tooned = toonify(v);
+        live.current.onPartColors?.(partColors(parts.current));
+        setPartColors(parts.current, live.current.partColors ?? {});
         setToonBrightness(v, live.current.look?.brightness ?? 1);
         rig = BoneFaceRig.detect(v); // must run in the rest pose
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
@@ -204,7 +214,18 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           if (up.length === 2 && lo.length === 2) {
             const w = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
             const h = (w(up[0][0]).y - w(lo[0][0]).y + w(up[1][0]).y - w(lo[1][0]).y) / 2;
-            if (h > 0.003 && h < 0.1) lids = { eyes, upper: up, lower: lo, h };
+            if (h > 0.003 && h < 0.1) {
+              // skin over the shut eye (the face behind it can be painted as the white of the eye)
+              const head = v.humanoid.getRawBoneNode("head");
+              const sheets = head
+                ? (["left", "right"] as const).flatMap((s) => {
+                    const e = v.humanoid.getRawBoneNode(`${s}Eye`), u = v.scene.getObjectByName(`rig_${s}UpperLid`);
+                    const sh = e && u ? LidSheet.build(v.scene, head, e, u, v.scene.getObjectByName(`rig_${s}LowerLid`)) : undefined;
+                    return sh ? [sh] : [];
+                  })
+                : [];
+              lids = { eyes, upper: up, lower: lo, h, sheets };
+            }
           }
         }
         armLift = measureArmLift(v); // A-pose models: lift the arms back to the T-pose the poses are written for
@@ -295,6 +316,10 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           nextBlink = t + 2 + Math.random() * 3.5;
         }
       }
+      if (import.meta.env.DEV) {
+        const hold = (window as unknown as { __blinkHold?: number }).__blinkHold; // dev: hold the eyes at this much closed
+        if (hold !== undefined) target.blink = hold;
+      }
       // Being petted: the reaction is layered on top of her current emotion while it lasts.
       const re = reaction ? REACTIONS[reaction.region] : undefined;
       const env = reaction ? envelope(t, reaction.start, reaction.lastActive) : 0;
@@ -324,6 +349,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
             l[0].scale.y = Math.max(0.05, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
             shift(l, ((raise - close) * h) / 2);
           }
+          for (const sh of lids.sheets) sh.apply(close, -close * h + 0.12 * lidCur.wide * h, ((raise - close) * h) / 2);
         }
         if (jaw) {
           const open = Math.min(1, target.aa * 1.1 + target.oh * 0.9 + target.ih * 0.5);

@@ -22,10 +22,12 @@ export function toonify(vrm: VRM): number {
       let out = cache.get(m);
       if (!out) {
         const flat = FLAT_SHADED.test(m.name);
+        const factor = flat ? new THREE.Color(1, 1, 1) : new THREE.Color(0.8, 0.74, 0.84);
         const toon = new MToonMaterial({
           ...(std.map ? { map: std.map, shadeMultiplyTexture: std.map } : {}), // shadows = the texture itself, tinted
           color: std.color,
-          shadeColorFactor: flat ? new THREE.Color(1, 1, 1) : new THREE.Color(0.8, 0.74, 0.84),
+          // (without a texture the shade is that colour alone: her own colour, darker, not the same grey for all)
+          shadeColorFactor: std.map ? factor : shadeOf(std.color, factor),
           shadingToonyFactor: 0.9,
           shadingShiftFactor: flat ? 0 : -0.05,
           giEqualizationFactor: 0.9,
@@ -34,7 +36,7 @@ export function toonify(vrm: VRM): number {
           side: std.side,
         });
         toon.name = m.name;
-        toon.userData.toonBase = { color: toon.color.clone(), shade: toon.shadeColorFactor.clone() };
+        toon.userData.toonBase = { color: toon.color.clone(), shade: toon.shadeColorFactor.clone(), factor, textured: !!std.map, original: toon.color.clone() };
         out = toon;
         cache.set(m, out);
         converted++;
@@ -45,6 +47,49 @@ export function toonify(vrm: VRM): number {
   });
   for (const old of cache.keys()) old.dispose();
   return converted;
+}
+
+/** The shadow colour of an untextured toon material: its colour, darker (the factor). */
+function shadeOf(color: THREE.Color, factor: THREE.Color): THREE.Color {
+  return color.clone().multiply(factor);
+}
+
+/**
+ * Colours the user gave to parts of the model (Ajustes > Partes del modelo), by material: a new colour for an
+ * untextured part, a tint for a textured one. Parts without a choice get their own colour back. Call
+ * setToonBrightness afterwards.
+ */
+export function setPartColors(parts: Map<string, THREE.Object3D[]>, colors: Record<string, string>) {
+  for (const [name, objs] of parts) {
+    const want = colors[name];
+    for (const o of objs) {
+      const mats = (o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).material as THREE.Material | THREE.Material[]) : [];
+      for (const m of Array.isArray(mats) ? mats : [mats]) {
+        const base = m.userData.toonBase as { color: THREE.Color; shade: THREE.Color; factor?: THREE.Color; textured?: boolean; original?: THREE.Color } | undefined;
+        if (base?.original && base.factor) {
+          base.color.copy(want ? new THREE.Color(want) : base.original);
+          if (!base.textured) base.shade.copy(shadeOf(base.color, base.factor));
+          continue;
+        }
+        // (a model's own toon materials: its colour, as it was)
+        const c = (m as THREE.Material & { color?: THREE.Color }).color;
+        if (!c?.isColor) continue;
+        const orig = (m.userData.partOriginal ??= c.clone()) as THREE.Color;
+        c.copy(want ? new THREE.Color(want) : orig);
+      }
+    }
+  }
+}
+
+/** The colour of each part (its first material's own colour), as "#rrggbb". */
+export function partColors(parts: Map<string, THREE.Object3D[]>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, objs] of parts) {
+    const m = [(objs[0] as THREE.Mesh).material].flat()[0] as (THREE.Material & { color?: THREE.Color }) | undefined;
+    const c = (m?.userData.toonBase?.original as THREE.Color | undefined) ?? (m?.userData.partOriginal as THREE.Color | undefined) ?? m?.color;
+    if (c?.isColor) out[name] = `#${c.getHexString()}`;
+  }
+  return out;
 }
 
 /**

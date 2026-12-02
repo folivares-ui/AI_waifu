@@ -5,7 +5,7 @@ import { AvatarStage } from "./AvatarStage";
 import { GESTURE_EMOJI, GestureCamera } from "./gestures";
 import { CameraIcon, CloseIcon, EyeIcon, GearIcon, MicIcon, RoseIcon, ScreenIcon, SendIcon, StopIcon, VideoIcon, HistoryIcon } from "./icons";
 import { startMic, type MicHandle } from "./mic";
-import { getHiddenParts, savePersonal, saveHiddenParts, transcribe } from "./net";
+import { getHiddenParts, savePartColors, savePersonal, saveHiddenParts, transcribe } from "./net";
 import { ClipPlayer } from "./player";
 import { ScreenShare } from "./screen";
 import { storedSpeechLang, useSoul } from "./useSoul";
@@ -153,11 +153,19 @@ export function App() {
   // Parts of her 3D model (hair, clothes, weapons...) and the ones hidden for this character.
   const [modelParts, setModelParts] = useState<string[]>([]);
   const [savedHidden, setSavedHidden] = useState<string[] | null>(null);
+  // Colours chosen for some of them, and each part's own colour.
+  const [partColors, setPartColors] = useState<Record<string, string>>({});
+  const [ownColors, setOwnColors] = useState<Record<string, string>>({});
+  const colorSave = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     setModelParts([]);
     setSavedHidden(null);
+    setPartColors({});
     getHiddenParts()
-      .then((r) => setSavedHidden(r.hidden))
+      .then((r) => {
+        setSavedHidden(r.hidden);
+        setPartColors(r.colors ?? {});
+      })
       .catch(() => {});
   }, [soul.name]);
   const hiddenParts = useMemo(() => hiddenOrDefault(savedHidden, modelParts), [savedHidden, modelParts]);
@@ -401,7 +409,7 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} hiddenParts={hiddenParts} onParts={setModelParts} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
       <div className="veil veil-top" aria-hidden="true" />
       <div className="veil veil-bottom" aria-hidden="true" />
 
@@ -573,6 +581,14 @@ export function App() {
               onChange={(h) => {
                 setSavedHidden(h);
                 void saveHiddenParts(h).catch(() => {});
+              }}
+              colors={partColors}
+              ownColors={ownColors}
+              onColors={(c) => {
+                setPartColors(c);
+                // (saved once the picker is still for a moment)
+                clearTimeout(colorSave.current);
+                colorSave.current = setTimeout(() => void savePartColors(c).catch(() => {}), 600);
               }}
             />
             <label className="row">

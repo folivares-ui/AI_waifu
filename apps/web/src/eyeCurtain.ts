@@ -16,7 +16,7 @@ const ROWS = 7;
 type V3 = [number, number, number];
 
 /** Reads the colour (0..1 rgb) of the mesh's texture at a UV, or undefined if it cannot. */
-function texelReader(mesh: THREE.Mesh): ((u: number, v: number) => [number, number, number] | undefined) | undefined {
+export function texelReader(mesh: THREE.Mesh): ((u: number, v: number) => [number, number, number] | undefined) | undefined {
   try {
     const map = ([mesh.material].flat()[0] as THREE.Material & { map?: THREE.Texture | null }).map;
     const img = map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;

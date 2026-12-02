@@ -85,5 +85,7 @@ export const getGrowth = () => api<GrowthView>("/growth");
 export const resetGrowth = () => api<GrowthView>("/growth/reset", { method: "POST" });
 
 /** Parts of the active character's model the user hid (null = never chosen). */
-export const getHiddenParts = () => api<{ hidden: string[] | null }>("/avatar/parts");
+export const getHiddenParts = () => api<{ hidden: string[] | null; colors?: Record<string, string> }>("/avatar/parts");
 export const saveHiddenParts = (hidden: string[]) => api<{ hidden: string[] }>("/avatar/parts", { method: "POST", body: JSON.stringify({ hidden }) });
+/** Colours chosen for parts of her model (part name -> "#rrggbb"). */
+export const savePartColors = (colors: Record<string, string>) => api<{ colors: Record<string, string> }>("/avatar/parts", { method: "POST", body: JSON.stringify({ colors }) });

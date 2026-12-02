@@ -292,21 +292,33 @@ const handler = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, tooLarge ? 413 : 500, { error: tooLarge ? "El modelo es demasiado grande (max. 150 MB)." : String(err) });
     }
   }
-  // Parts of her model you chose to hide (e.g. weapons). null = never chosen (the app hides weapons by default).
-  if (path === "/avatar/parts" && req.method === "GET") {
-    const f = characters.paths(active.id).parts;
+  // Parts of her model you chose to hide (e.g. weapons), and colours you gave to some of them. hidden null = never
+  // chosen (the app hides weapons by default).
+  const readParts = (f: string): { hidden: string[] | null; colors: Record<string, string> } => {
     try {
-      return json(res, 200, { hidden: existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as { hidden: string[] }).hidden : null });
+      const p = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as { hidden?: string[]; colors?: Record<string, string> }) : {};
+      return { hidden: p.hidden ?? null, colors: p.colors ?? {} };
     } catch {
-      return json(res, 200, { hidden: null });
+      return { hidden: null, colors: {} };
     }
-  }
+  };
+  if (path === "/avatar/parts" && req.method === "GET") return json(res, 200, readParts(characters.paths(active.id).parts));
   if (path === "/avatar/parts" && req.method === "POST") {
     try {
-      const { hidden } = JSON.parse((await readBody(req, 16 * 1024)).toString("utf8")) as { hidden?: unknown };
-      if (!Array.isArray(hidden) || hidden.length > 200 || !hidden.every((h) => typeof h === "string" && h.length <= 120)) throw new Error("lista no valida");
-      saveAtomic(characters.paths(active.id).parts, Buffer.from(JSON.stringify({ hidden })));
-      return json(res, 200, { hidden });
+      const { hidden, colors } = JSON.parse((await readBody(req, 32 * 1024)).toString("utf8")) as { hidden?: unknown; colors?: unknown };
+      const f = characters.paths(active.id).parts;
+      const cur = readParts(f);
+      if (hidden !== undefined) {
+        if (!Array.isArray(hidden) || hidden.length > 200 || !hidden.every((h) => typeof h === "string" && h.length <= 120)) throw new Error("lista no valida");
+        cur.hidden = hidden as string[];
+      }
+      if (colors !== undefined) {
+        const ok = colors && typeof colors === "object" && !Array.isArray(colors) && Object.entries(colors).length <= 200 && Object.entries(colors).every(([k, v]) => k.length <= 120 && typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v));
+        if (!ok) throw new Error("colores no validos");
+        cur.colors = colors as Record<string, string>;
+      }
+      saveAtomic(f, Buffer.from(JSON.stringify(cur)));
+      return json(res, 200, cur);
     } catch (err) {
       return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
     }

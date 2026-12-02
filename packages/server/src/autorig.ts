@@ -153,7 +153,7 @@ export function readAcc(json: RigGltf, bin: Buffer, index: number): number[][] {
 }
 
 /** Appends data to the BIN chunk (header included); returns the new chunk and the byte offset of the data. */
-function appendBin(json: RigGltf, bin: Buffer, data: Buffer): { bin: Buffer; offset: number } {
+export function appendBin(json: RigGltf, bin: Buffer, data: Buffer): { bin: Buffer; offset: number } {
   const body = bin.subarray(8);
   const pad = (4 - (body.length % 4)) % 4;
   const offset = body.length + pad;

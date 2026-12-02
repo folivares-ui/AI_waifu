@@ -1,4 +1,5 @@
 import { autoRig, needsRig, readAcc, restShape, unskin, type RigGltf } from "./autorig.js";
+import { strayHair } from "./straymat.js";
 /**
  * Repairs VRM files whose humanoid bone list is empty (common in models converted from other formats, e.g.
  * Sketchfab exports): without it no VRM viewer can load them ("these humanoid bones are required but not exist").
@@ -748,6 +749,7 @@ export function fixVrm(buf: Buffer, keepRig = false): { fixed: Buffer; bones: nu
         rangeMapVerticalUp: range(8),
       };
     }
+    bin = strayHair(json as unknown as RigGltf, bin!) ?? bin;
     return { fixed: writeGlb(json, bin), bones: Object.keys(map).length, scale, rigged: true };
   }
   if (empty1 || empty0) {
