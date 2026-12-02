@@ -10,7 +10,8 @@ import qrcode from "qrcode-terminal";
 import { WebSocketServer } from "ws";
 import type { Capabilities, ClientMessage } from "@waifu/core";
 import { ActionLog } from "./actionLog.js";
-import { createLLM } from "./llm/index.js";
+import { createLLM, type LLMProvider } from "./llm/index.js";
+import { MockProvider } from "./llm/mock.js";
 import { MemoryStore } from "./memory.js";
 import { Session } from "./session.js";
 import { sttHint } from "./soul.js";
@@ -94,7 +95,10 @@ const notify = (message: string) => {
   for (const ws of sockets) if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "notice", message }));
 };
 const brainName = (n: string) => ({ anthropic: "Claude", ollama: "Ollama", mock: "el cerebro de prueba" })[n] ?? n;
-const llm = createLLM(process.env, (s) => {
+// A brain that cannot be set up (e.g. LLM_PROVIDER=anthropic without its key) must not stop the app from opening:
+// she starts with the demo brain and every window is told what to fix.
+let brainProblem: string | undefined;
+const onBrainSwitch = (s: { from: string; target: string; to: string; reason?: string }) => {
   const [from, target] = [brainName(s.from), brainName(s.target)];
   const message =
     s.to === "fallback"
@@ -102,7 +106,15 @@ const llm = createLLM(process.env, (s) => {
       : `${active.soul.name} vuelve a usar ${target}.`;
   console.log(`[brain] ${message}`);
   notify(message);
-});
+};
+let llm: LLMProvider;
+try {
+  llm = createLLM(process.env, onBrainSwitch);
+} catch (e) {
+  brainProblem = e instanceof Error ? e.message : String(e);
+  console.error(`[brain] ${brainProblem}: starting with the demo brain`);
+  llm = new MockProvider();
+}
 const tts = createTTS();
 const stt = createSTT();
 const voiceNameOf = (id: string) => characters.load(id).voice.ttsVoice ?? process.env.TTS_VOICE ?? "default";
@@ -328,6 +340,10 @@ let goneTimer: NodeJS.Timeout | undefined;
 wss.on("connection", (ws) => {
   clients++;
   sockets.add(ws);
+  if (brainProblem) {
+    const env = process.env.WAIFU_HOME ? "el archivo .env de la app" : ".env";
+    ws.send(JSON.stringify({ type: "notice", message: `No se pudo usar el cerebro configurado (${brainProblem}). Mientras tanto responde el cerebro de prueba: revisa ${env} y reinicia la app.` }));
+  }
   clearTimeout(goneTimer);
   const session = new Session(active.soul, llm, active.memory, (m) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m)), { growth: active.growth, tts, caps, tools: makeTools, watchMinIntervalMs: Number(process.env.WATCH_MIN_INTERVAL_MS ?? 25000), actionLog, approvalTimeoutMs: Number(process.env.APPROVAL_TIMEOUT_MS ?? 120000) });
   sessions.add(session);
