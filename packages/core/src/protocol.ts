@@ -109,6 +109,11 @@ export interface MotionStyle {
   armRelax?: number;
   /** How much the hips sway and turn (0..1, default 1). Low for a long skirt or coat that would swing around the legs. */
   hipSway?: number;
+  /**
+   * false: her arms are not pushed away from her body shape (for wide robes or capes, which would count as
+   * her body and force the arms out of their own sleeves). Default true.
+   */
+  armGuard?: boolean;
   /** 0..1: how much her long hair is damped (it settles instead of quivering where it rests against her arms). */
   hairDamping?: number;
   /**

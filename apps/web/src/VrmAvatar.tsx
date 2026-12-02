@@ -175,7 +175,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         rig = BoneFaceRig.detect(v); // must run in the rest pose
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
         armLift = measureArmLift(v); // A-pose models: lift the arms back to the T-pose the poses are written for
-        torso = TorsoGuard.measure(v); // her real body shape, so the arms never go through it
+        torso = live.current.motion?.armGuard === false ? undefined : TorsoGuard.measure(v); // her real body shape, so the arms never go through it (not for a wide robe: it would push the arms out of its sleeves)
         armPoses = solveArmPoses(v, torso, armLift.left); // hands on the hips, at the chin... for her proportions, outside her body
         if (import.meta.env.DEV) console.info(`[avatar] arm lift (A-pose correction): ${JSON.stringify(armLift)}`);
         // How far the hanging-arm poses must open so the arms clear her body (wide hips, bulky clothes...).
@@ -257,6 +257,14 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         if (blinkT > 0.16) {
           blinkT = -1;
           nextBlink = t + 2 + Math.random() * 3.5;
+        }
+      }
+      // A skeleton made by the app with eye bones but no face rig (eyes as separate pieces in front of the face):
+      // a blink flattens the eyes for a moment.
+      if (autoRigged && !rig) {
+        for (const n of ["leftEye", "rightEye"]) {
+          const e = vrm.humanoid.getRawBoneNode(n as never);
+          if (e) e.scale.y = 1 - 0.9 * Math.max(0, target.blink ?? 0);
         }
       }
       // Being petted: the reaction is layered on top of her current emotion while it lasts.

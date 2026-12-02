@@ -688,6 +688,19 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
     const map = r.humanBones;
     if (empty1) v1!.humanoid = { ...(v1!.humanoid ?? {}), humanBones: Object.fromEntries(Object.entries(map).map(([b, node]) => [b, { node }])) };
     if (empty0) v0!.humanoid = { ...(v0!.humanoid ?? {}), humanBones: Object.entries(map).map(([b, node]) => ({ bone: toVrm0(b), node })) };
+    // With eye bones made, she looks around by turning them (a converted file may say "by expressions", which it
+    // does not have).
+    if (map.leftEye !== undefined && map.rightEye !== undefined && v1) {
+      const range = (out: number) => ({ inputMaxValue: 90, outputScale: out });
+      (v1 as Record<string, unknown>).lookAt = {
+        offsetFromHeadBone: [0, 0.06, 0],
+        type: "bone",
+        rangeMapHorizontalInner: range(12),
+        rangeMapHorizontalOuter: range(12),
+        rangeMapVerticalDown: range(8),
+        rangeMapVerticalUp: range(8),
+      };
+    }
     return { fixed: writeGlb(json, bin), bones: Object.keys(map).length, scale, rigged: true };
   }
   if (empty1 || empty0) {

@@ -64,7 +64,8 @@
     "bounce": 0,
     "fidget": 0.25,
     "armRelax": 0.5,
-    "hairDamping": 0.8
+    "hairDamping": 0.8,
+    "armGuard": false
   },
   "look": {
     "brightness": 0.75

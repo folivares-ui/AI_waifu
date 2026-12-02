@@ -736,6 +736,44 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       eyePair = [a.c, b.c];
     }
   }
+  // No eye openings (the eyes sit in front of a closed face, as separate small meshes): a mirrored pair of small
+  // pieces of the head at eye height, towards the front. They (and what lies on them: highlights) turn with the
+  // eye bones, so she can look around.
+  const eyePieces = new Map<Piece, "leftEye" | "rightEye">();
+  if (!eyePair) {
+    const hx = J.head[0];
+    const small = allPieces
+      .filter((pc) => pc.headPart && pc.verts.length >= 8)
+      .map((pc) => {
+        const P = pc.verts.map((i) => pc.prim.pos[i]);
+        const xs = P.map((q) => q[0]), ys = P.map((q) => q[1]);
+        const w = Math.max(...xs) - Math.min(...xs), hh = Math.max(...ys) - Math.min(...ys);
+        const c: V3 = [(Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2, P.reduce((s2, q) => s2 + q[2], 0) / P.length];
+        return { pc, c, w, hh, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] };
+      })
+      .filter((e) => e.w > 0.008 * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max(headY + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
+      .filter((e) => Math.abs(e.c[0] - hx) > 0.008 * H && Math.abs(e.c[0] - hx) < 0.05 * H);
+    let bestPair: [typeof small[number], typeof small[number]] | undefined;
+    let bestScore = -Infinity;
+    for (const a of small) for (const b of small) {
+      if (a.c[0] - hx <= 0 || b.c[0] - hx >= 0) continue;
+      // mirrored about the face's middle (the head's line; the whole model's middle can be off, e.g. a held object)
+      if (Math.abs((a.c[0] + b.c[0]) / 2 - hx) > 0.015 * H) continue;
+      const mirror = Math.abs(a.c[1] - b.c[1]) + Math.abs(a.c[2] - b.c[2]) + Math.abs(a.w - b.w);
+      if (mirror > 0.008 * H) continue;
+      const score = a.pc.verts.length + b.pc.verts.length + 1000 * (a.c[2] + b.c[2]); // big, and in front
+      if (score > bestScore) (bestScore = score), (bestPair = [a, b]);
+    }
+    if (bestPair) {
+      eyePair = [bestPair[0].c, bestPair[1].c];
+      // the eye pieces, and small pieces lying within them (iris, highlights)
+      for (const [e, bone] of [[bestPair[0], "leftEye"], [bestPair[1], "rightEye"]] as const) {
+        for (const o of small) if (o.c[0] >= e.box[0] && o.c[0] <= e.box[1] && o.c[1] >= e.box[2] && o.c[1] <= e.box[3]) eyePieces.set(o.pc, bone);
+        eyePieces.set(e.pc, bone);
+      }
+      eyePair = [[eyePair[0][0], eyePair[0][1], eyePair[0][2] + 0.012 * H], [eyePair[1][0], eyePair[1][1], eyePair[1][2] + 0.012 * H]]; // (centre of the eyeball: just behind)
+    }
+  }
   if (eyePair) {
     J.leftEye = [eyePair[0][0], eyePair[0][1], eyePair[0][2] - 0.012 * H];
     J.rightEye = [eyePair[1][0], eyePair[1][1], eyePair[1][2] - 0.012 * H];
@@ -789,6 +827,10 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     const headPart = part === 1 || part === 2;
     const w = new Map<string, number>();
     const put = (b: string, v: number) => v > 0 && w.set(b, (w.get(b) ?? 0) + v);
+    if (part === 4 || part === 5) {
+      put(part === 4 ? "leftEye" : "rightEye", 1);
+      return [...w];
+    }
     if (part === 2 && chains.length && p[1] < rootY + 0.02 * H) {
       // hanging hair: the two nearest chains around the head, and along each chain by height
       const a = angleOf(p);
@@ -985,7 +1027,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     const part = new Uint8Array(p.pos.length); // 0 body, 1 head, 2 hanging hair, 3 drape (skirt, coat tails)
     for (const pc of allPieces) {
       if (pc.prim !== p) continue;
-      if (pc.headPart) for (const i of pc.verts) part[i] = hairPiece(pc) ? 2 : 1;
+      const eye = eyePieces.get(pc);
+      if (eye) for (const i of pc.verts) part[i] = eye === "leftEye" ? 4 : 5;
+      else if (pc.headPart) for (const i of pc.verts) part[i] = hairPiece(pc) ? 2 : 1;
       else if (drape(pc)) for (const i of pc.verts) part[i] = 3;
     }
     const jb = Buffer.alloc(p.pos.length * 8);
