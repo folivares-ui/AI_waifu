@@ -22,6 +22,7 @@ describe("characters", () => {
     expect(list.map((x) => [x.id, x.name, x.builtIn])).toEqual([
       ["agnes-tachyon", "Agnes Tachyon", true],
       ["ai-hoshino", "Ai Hoshino", true],
+      ["androide-21", "Androide 21", true],
       ["castorice", "Castorice", true],
       ["caulifla", "Caulifla", true],
       ["chisa", "Chisa", true],
@@ -30,6 +31,7 @@ describe("characters", () => {
       ["midnight", "Midnight", true],
       ["nicole", "Nicole", true],
       ["rebecca", "Rebecca", true],
+      ["ririsa", "Ririsa", true],
       ["ronova", "Ronova", true],
       ["yangyang", "Yangyang", true],
     ]);
