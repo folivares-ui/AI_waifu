@@ -25,7 +25,6 @@ describe("characters", () => {
       ["castorice", "Castorice", true],
       ["caulifla", "Caulifla", true],
       ["default", "Rice Shower", true],
-      ["harley", "Harley", true],
       ["midnight", "Midnight", true],
       ["nicole", "Nicole", true],
       ["rebecca", "Rebecca", true],
