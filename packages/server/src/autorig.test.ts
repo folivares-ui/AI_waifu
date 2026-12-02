@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean } = {}) {
+function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean } = {}) {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -39,6 +39,23 @@ function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?
       bx(0.015, 0.04, 0.932, 0.936, 0.058, 0.062); // upper lashes
       bx(0.015, 0.04, 0.904, 0.907, 0.058, 0.062); // lower lashes
     }
+  }
+  // a strip of quads (cols x 1) from y0 to y1 at depth z, its own vertices
+  const strip = (x0: number, x1: number, y0: number, y1: number, z: number, cols = 6) => {
+    const b = pos.length / 3;
+    for (const y of [y0, y1]) for (let c = 0; c <= cols; c++) pos.push((x0 + ((x1 - x0) * c) / cols) * H, y * H, z * H);
+    for (let c = 0; c < cols; c++) idx.push(b + c, b + c + 1, b + cols + 2 + c, b + c, b + cols + 2 + c, b + cols + 1 + c);
+  };
+  if (extra.mouth) {
+    // closed lips: upper and lower lip, and the thin line between them (its own piece of mesh, as in Columbina's)
+    strip(-0.02, 0.02, 0.8805, 0.89, 0.061);
+    strip(-0.02, 0.02, 0.88, 0.8805, 0.061);
+    strip(-0.02, 0.02, 0.87, 0.88, 0.061);
+  }
+  if (extra.tail) {
+    // a long thin tail sticking straight out behind the hips
+    for (let k = 0; k < 20; k++) box(-0.01, 0.01, 0.55, 0.57, -0.05 - (k + 1) * 0.04, -0.05 - k * 0.04);
+    for (let k = 0; k < 20; k++) strip(-0.01, 0.01, 0.555, 0.565, -0.05 - k * 0.04 - 0.02, 2);
   }
   if (extra.skinStrip) {
     // the skin as one piece: a ribbon from one hand up the arm, over the head and down the other arm
@@ -173,6 +190,24 @@ describe("rigging a model that has no skeleton", () => {
   });
 });
 
+describe("a skeleton dropped beside the body", () => {
+  it("is found when one leg has none of the mesh skinned to it", () => {
+    const good = fixVrm(statue().glb)!.fixed;
+    const { json, bin } = readGlb(good);
+    expect(brokenRig(json, bin!)).toBe(false);
+    // as the "rigged" Ririsa and Android 21 files come: the right leg's bones catch nothing (here: given to the hips)
+    const hb = json.extensions!.VRMC_vrm!.humanoid!.humanBones!;
+    const skin = json.skins![0];
+    const k = (b: string) => skin.joints.indexOf(hb[b].node);
+    const right = new Set(["rightUpperLeg", "rightLowerLeg", "rightFoot", "rightToes"].filter((b) => hb[b]).map(k));
+    const acc = json.accessors![(json.meshes![0].primitives[0].attributes as Record<string, number>).JOINTS_0];
+    const off = 8 + json.bufferViews![acc.bufferView!].byteOffset!;
+    for (let i = 0; i < acc.count * 4; i++) if (right.has(bin!.readUInt16LE(off + i * 2))) bin!.writeUInt16LE(k("hips"), off + i * 2);
+    expect(brokenRig(json, bin!)).toBe(true);
+    expect(fixVrm(writeGlb(json, bin!))!.rigged).toBe(true);
+  });
+});
+
 describe("arms hanging close to the body (a low A-pose)", () => {
   it("start at the shoulders, not where the forearm's line would put them", () => {
     const { glb, H } = statue("hanging");
@@ -227,5 +262,20 @@ describe("models made of separate pieces", () => {
     expect(up.name).toBe("rig_leftUpperLid");
     expect(mainBone(glb, -0.03 * H, 0.904 * H, 0.062 * H).name).toBe("rig_rightLowerLid");
     expect(mainBone(glb, 0.03 * H, 0.92 * H, 0.065 * H).name).toBe("rig_leftEye");
+  });
+  it("lips with a line between them get a jaw: the lower lip goes with it, the upper lip stays with the head", () => {
+    const { glb, H } = statue("A", { eyes: true, mouth: true });
+    const lower = mainBone(glb, 0, 0.871 * H, 0.061 * H);
+    expect((lower.r.json.nodes as { name?: string }[]).map((n) => n.name)).toContain("rig_jaw");
+    expect(lower.name).toBe("rig_jaw");
+    expect(mainBone(glb, 0, 0.89 * H, 0.061 * H).name).toBe("rig_head");
+  });
+  it("a long tail behind her gets a chain of bones and does not pull the spine back", () => {
+    const { glb, H } = statue("A", { tail: true });
+    const tip = mainBone(glb, 0, 0.56 * H, -0.85 * H);
+    expect(tip.name).toBe("rig_tail_5");
+    expect(Math.abs(tip.r.joints.spine[2]) / H).toBeLessThan(0.05);
+    expect(tip.r.joints.tail_0[2]).toBeLessThan(0);
+    expect(mainBone(glb, 0.04 * H, 0.2 * H, 0).name).not.toMatch(/tail/);
   });
 });

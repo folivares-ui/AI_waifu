@@ -1,4 +1,4 @@
-import { autoRig, needsRig, restShape, unskin, type RigGltf } from "./autorig.js";
+import { autoRig, needsRig, readAcc, restShape, unskin, type RigGltf } from "./autorig.js";
 /**
  * Repairs VRM files whose humanoid bone list is empty (common in models converted from other formats, e.g.
  * Sketchfab exports): without it no VRM viewer can load them ("these humanoid bones are required but not exist").
@@ -382,7 +382,7 @@ function rescale(json: Gltf, s: number) {
 }
 
 /** Moves the whole model so the middle of its feet-to-head column stands at x = 0, z = 0 (a wrapper root node). */
-function recenter(json: Gltf, bin: Buffer) {
+function recenter(json: Gltf, bin: Buffer, sideways = false) {
   let pts: number[][];
   try {
     pts = restShape(json as unknown as RigGltf, bin).flatMap((p) => p.pos);
@@ -397,6 +397,8 @@ function recenter(json: Gltf, bin: Buffer) {
   const med = (a: number[]) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
   const cx = med(low.map((p) => p[0])), cz = med(low.map((p) => p[2]));
   if (Math.hypot(cx, cz) < 0.02 * (hi - lo)) return;
+  // (a model re-rigged: only when she stands clearly to one side; a little forward or back is how many come)
+  if (sideways && Math.abs(cx) < 0.03 * (hi - lo)) return;
   const scene = json.scenes?.[json.scene ?? 0];
   if (!scene?.nodes?.length) return;
   json.nodes.push({ name: "recentered", translation: [-cx, 0, -cz], children: [...scene.nodes] } as Gltf["nodes"][number]);
@@ -586,12 +588,13 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   if (v1) for (const [b, x] of Object.entries(v1)) hb[b] = x.node;
   if (v0) for (const x of v0) hb[x.bone === "leftThumbProximal" ? "leftThumbMetacarpal" : x.bone] = x.node;
   if (hb.head === undefined) return false;
-  let ys: number[];
+  let pts: number[][];
   try {
-    ys = restShape(json as unknown as RigGltf, bin, true).flatMap((p) => p.pos.map((v) => v[1]));
+    pts = restShape(json as unknown as RigGltf, bin, true).flatMap((p) => p.pos);
   } catch {
     return false;
   }
+  let ys = pts.map((v) => v[1]);
   if (ys.length < 100) return false;
   ys.sort((a, b) => a - b);
   const lo = ys[Math.floor(ys.length * 0.001)], hi = ys[Math.floor(ys.length * 0.999)];
@@ -616,7 +619,33 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   );
   const neckY = y("neck"), shY = y("leftShoulder") ?? y("rightShoulder");
   const neckLow = neckY !== undefined && shY !== undefined && (shY - neckY) / H > 0.05;
-  return (headLow && (eyesHigh || armSwap)) || (flatArms && neckLow);
+  // The hip joint away from the middle of the body at its height (the skeleton dropped beside or in front of the
+  // mesh, e.g. the "rigged" Ririsa and Android 21 files): the legs and arms would bend outside their limbs.
+  // One leg with (almost) none of the mesh skinned to it while the other has plenty (the "rigged" Ririsa and
+  // Android 21 files: the skeleton was dropped beside or in front of the body, so one leg's bones caught nothing).
+  const legVerts = { left: 0, right: 0 };
+  let skinned = 0;
+  const legNodes = new Map<number, "left" | "right">();
+  for (const s of ["left", "right"] as const) for (const b of ["UpperLeg", "LowerLeg", "Foot"]) if (hb[`${s}${b}`] !== undefined) legNodes.set(hb[`${s}${b}`], s);
+  const rj = json as unknown as RigGltf;
+  for (const n of json.nodes as { mesh?: number; skin?: number }[]) {
+    if (n.mesh === undefined || n.skin === undefined) continue;
+    const joints = json.skins![n.skin].joints;
+    for (const pr of rj.meshes![n.mesh].primitives) {
+      if (pr.attributes.JOINTS_0 === undefined || pr.attributes.WEIGHTS_0 === undefined) continue;
+      const js = readAcc(rj, bin, pr.attributes.JOINTS_0), ws = readAcc(rj, bin, pr.attributes.WEIGHTS_0);
+      js.forEach((j, i) => {
+        let k0 = 0;
+        for (let k = 1; k < 4; k++) if (ws[i][k] > ws[i][k0]) k0 = k;
+        const side = legNodes.get(joints[j[k0]]);
+        if (side) legVerts[side]++;
+        skinned++;
+      });
+    }
+  }
+  const legMax = Math.max(legVerts.left, legVerts.right);
+  const lopsided = legMax > 0.01 * skinned && legMax > 3 * Math.min(legVerts.left, legVerts.right);
+  return (headLow && (eyesHigh || armSwap)) || (flatArms && neckLow) || lopsided;
 }
 
 /**
@@ -662,7 +691,7 @@ export function fixShiftedArms(json: Gltf): number {
   return n;
 }
 
-export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: number; rigged?: boolean } | undefined {
+export function fixVrm(buf: Buffer, keepRig = false): { fixed: Buffer; bones: number; scale?: number; rigged?: boolean } | undefined {
   const read = readGlb(buf);
   const json = read.json;
   let bin = read.bin;
@@ -672,7 +701,9 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
   const statue = needsRig(json as unknown as RigGltf);
   let empty1 = v1 && Object.keys(v1.humanoid?.humanBones ?? {}).length === 0;
   let empty0 = v0 && (v0.humanoid?.humanBones ?? []).length === 0;
-  if (!empty1 && !empty0 && bin && brokenRig(json, bin)) {
+  let rerigged = false;
+  if (!keepRig && !empty1 && !empty0 && bin && brokenRig(json, bin)) {
+    rerigged = true;
     // A skeleton that does not fit the body (see brokenRig): take it off and rig the model again from its shape.
     bin = unskin(json as unknown as RigGltf, bin);
     if (v1) v1.humanoid = { ...(v1.humanoid ?? {}), humanBones: {} };
@@ -688,11 +719,18 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
   if (scale !== undefined) rescale(json, scale);
   // A statue standing away from the origin (an export that kept its scene offset) is moved to it before rigging:
   // the app frames and turns her about the origin.
-  if (rig && statue) recenter(json, bin!);
+  if (rig && (statue || rerigged)) recenter(json, bin!, !statue);
   let bones = 0;
   if (rig) {
     // A statue (no skeleton at all): give it one. Done after resizing, so the skeleton has a person's size.
-    const r = autoRig(json as unknown as RigGltf, bin!);
+    let r: ReturnType<typeof autoRig>;
+    try {
+      r = autoRig(json as unknown as RigGltf, bin!);
+    } catch (e) {
+      // (a skeleton judged wrong but no new one can be made, e.g. not in a T- or A-pose: keep the model's own)
+      if (rerigged) return fixVrm(buf, true);
+      throw e;
+    }
     bin = r.bin;
     const map = r.humanBones;
     if (empty1) v1!.humanoid = { ...(v1!.humanoid ?? {}), humanBones: Object.fromEntries(Object.entries(map).map(([b, node]) => [b, { node }])) };

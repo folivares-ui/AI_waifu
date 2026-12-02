@@ -103,6 +103,9 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
     type Lid = [THREE.Object3D, THREE.Vector3, THREE.Vector3]; // bone, rest position, her 'up' in the parent's space (per metre)
     let lids: { eyes: Lid[]; upper: Lid[]; lower: Lid[]; h: number } | undefined;
     const lidCur = { close: 0, raise: 0, wide: 0 };
+    // A jaw bone the app adds to such models when their lips have a slit between them: it opens her mouth to speak.
+    let jaw: { bone: Lid; drop: number } | undefined;
+    let jawCur = 0;
     /** Extra outward opening of the hanging arms per mood, measured on her body at load. */
     const clearance: Partial<Record<Emotion, { left: number; right: number }>> = {};
     let voiceLevelSmooth = 0;
@@ -179,6 +182,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         rig = BoneFaceRig.detect(v); // must run in the rest pose
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
         lids = undefined;
+        jaw = undefined;
         if (autoRigged && !rig) {
           v.scene.updateMatrixWorld(true);
           const rest = (o: THREE.Object3D | null | undefined): Lid[] => {
@@ -190,6 +194,13 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           const up = ["left", "right"].flatMap((s) => rest(v.scene.getObjectByName(`rig_${s}UpperLid`)));
           const lo = ["left", "right"].flatMap((s) => rest(v.scene.getObjectByName(`rig_${s}LowerLid`)));
           const eyes = ["leftEye", "rightEye"].flatMap((n) => rest(v.humanoid.getRawBoneNode(n as never)));
+          const j = rest(v.scene.getObjectByName("rig_jaw"));
+          const eyeL = v.humanoid.getRawBoneNode("leftEye"), eyeR = v.humanoid.getRawBoneNode("rightEye");
+          if (j.length && eyeL && eyeR) {
+            // (how far it drops, from the size of her face: the distance between her eyes)
+            const d = eyeL.getWorldPosition(new THREE.Vector3()).distanceTo(eyeR.getWorldPosition(new THREE.Vector3()));
+            if (d > 0.01 && d < 0.3) jaw = { bone: j[0], drop: 0.15 * d };
+          }
           if (up.length === 2 && lo.length === 2) {
             const w = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
             const h = (w(up[0][0]).y - w(lo[0][0]).y + w(up[1][0]).y - w(lo[1][0]).y) / 2;
@@ -262,7 +273,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       // Targets
       const target: Record<string, number> = Object.fromEntries(EXPR_NAMES.map((n) => [n, 0]));
       Object.assign(target, pose.expr);
-      if (p.speaking) {
+      // (dev hook: the mouth follows speaking forced for the body too)
+      if ((import.meta.env.DEV ? (window as unknown as { __bodySpeaking?: boolean }).__bodySpeaking : undefined) ?? p.speaking) {
         const raw = p.getLevel?.() ?? -1; // negative = no audio signal (browser voice): simulate flapping
         const lvl = raw >= 0 ? raw : 0.35 + 0.35 * Math.sin(t * 13) * Math.sin(t * 5.3);
         voiceLevelSmooth += (lvl - voiceLevelSmooth) * Math.min(1, dt * 5); // gestures follow the voice, not every peak
@@ -312,7 +324,14 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
             l[0].scale.y = Math.max(0.05, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
             shift(l, ((raise - close) * h) / 2);
           }
-        } else {
+        }
+        if (jaw) {
+          const open = Math.min(1, target.aa * 1.1 + target.oh * 0.9 + target.ih * 0.5);
+          jawCur = lerp(jawCur, open, Math.min(1, dt * 22));
+          const [o, r, up] = jaw.bone;
+          o.position.copy(r).addScaledVector(up, -jawCur * jaw.drop);
+        }
+        if (!lids) {
           for (const n of ["leftEye", "rightEye"]) {
             const e = vrm.humanoid.getRawBoneNode(n as never);
             if (e) e.scale.y = 1 - 0.9 * blink;

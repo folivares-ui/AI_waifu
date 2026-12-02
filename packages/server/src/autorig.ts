@@ -59,6 +59,18 @@ const mul = (a: M4, b: M4): M4 => {
   return o;
 };
 const apply = (m: M4, p: number[]): V3 => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]) as V3;
+// (Math.min(...a) overflows the call stack for the big arrays of a dense mesh)
+function minOf(a: number[]): number {
+  let m = Infinity;
+  for (const v of a) if (v < m) m = v;
+  return m;
+}
+function maxOf(a: number[]): number {
+  let m = -Infinity;
+  for (const v of a) if (v > m) m = v;
+  return m;
+}
+
 function invert(m: M4): M4 {
   // general 4x4 inverse (affine matrices here)
   const inv = new Array(16);
@@ -120,7 +132,7 @@ const smooth = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
 // ---------- reading / writing the binary chunk ----------
 
-function readAcc(json: RigGltf, bin: Buffer, index: number): number[][] {
+export function readAcc(json: RigGltf, bin: Buffer, index: number): number[][] {
   const a = json.accessors![index];
   const bv = json.bufferViews![a.bufferView!];
   const n = ({ SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 } as Record<string, number>)[a.type];
@@ -157,7 +169,7 @@ function appendBin(json: RigGltf, bin: Buffer, data: Buffer): { bin: Buffer; off
 // ---------- geometry helpers ----------
 
 interface Piece {
-  prim: { mesh: number; prim: number; node: number; pos: V3[] };
+  prim: { mesh: number; prim: number; node: number; pos: V3[]; index: number[] };
   verts: number[];
   top: number;
   bottom: number;
@@ -228,6 +240,42 @@ function holes(pos: V3[], index: number[]): V3[][] {
       for (const b of adj.get(a) ?? []) if (!seen.has(b)) (seen.add(b), st.push(b));
     }
     if (c.length >= 6) out.push(c.map((i) => at[i]));
+  }
+  return out;
+}
+
+/** Open edges of the triangles among some vertices, as loops (by index: coincident vertices are not joined). */
+function openLoops(pos: V3[], index: number[], verts: Set<number>): V3[][] {
+  const count = new Map<string, number>();
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    if (!verts.has(index[t]) || !verts.has(index[t + 1]) || !verts.has(index[t + 2])) continue;
+    for (let k = 0; k < 3; k++) {
+      const a = index[t + k], b = index[t + ((k + 1) % 3)];
+      if (a === b) continue;
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+  }
+  const adj = new Map<number, number[]>();
+  for (const [key, c] of count) {
+    if (c !== 1) continue;
+    const [a, b] = key.split("_").map(Number);
+    (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
+    (adj.get(b) ?? adj.set(b, []).get(b)!).push(a);
+  }
+  const seen = new Set<number>();
+  const out: V3[][] = [];
+  for (const s0 of adj.keys()) {
+    if (seen.has(s0)) continue;
+    const c: number[] = [];
+    const st = [s0];
+    seen.add(s0);
+    while (st.length) {
+      const a = st.pop()!;
+      c.push(a);
+      for (const b of adj.get(a) ?? []) if (!seen.has(b)) (seen.add(b), st.push(b));
+    }
+    if (c.length >= 6) out.push(c.map((k) => pos[k]));
   }
   return out;
 }
@@ -311,7 +359,7 @@ const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
 function fingersOf(pts: V3[], wrist: V3, u: V3) {
   const rel = pts.map((p) => sub(p, wrist));
   const ts = rel.map((q) => dot(q, u));
-  const L = Math.max(...ts);
+  const L = maxOf(ts);
   if (!(L > 0.02)) return undefined;
   // width axis: main spread of the hand across the arm; its sign towards the front (+z), where the thumb is
   const perp = rel.map((q, i) => sub(q, scale(u, ts[i])));
@@ -324,7 +372,7 @@ function fingersOf(pts: V3[], wrist: V3, u: V3) {
   const tipIdx = ts.map((t, i) => i).filter((i) => ts[i] > 0.7 * L && ts[i] < 0.96 * L);
   if (tipIdx.length < 12) return undefined;
   const wsTip = tipIdx.map((i) => ws[i]);
-  let lo = Math.min(...wsTip), hi = Math.max(...wsTip);
+  let lo = minOf(wsTip), hi = maxOf(wsTip);
   let centers = [0, 1, 2, 3].map((k) => hi - ((k + 0.5) / 4) * (hi - lo)); // index (thumb side) first
   for (let it = 0; it < 12; it++) {
     const sums = centers.map(() => [0, 0]);
@@ -357,7 +405,7 @@ function fingersOf(pts: V3[], wrist: V3, u: V3) {
     let { c, d } = fitLine(tp);
     if (dot(d, u) < 0) d = scale(d, -1); // from the wrist out
     const proj = tp.map((p) => dot(sub(p, c), d));
-    const a = Math.min(...proj), b = Math.max(...proj);
+    const a = minOf(proj), b = maxOf(proj);
     const base = add(c, scale(d, a));
     thumb = { base, dir: d, len: b - a };
     joints.ThumbMetacarpal = add(base, scale(d, 0.1 * (b - a)));
@@ -523,6 +571,46 @@ export function needsRig(json: RigGltf): boolean {
   return !json.skins?.length && json.nodes.some((n) => n.mesh !== undefined);
 }
 
+/**
+ * A long, thin tail sticking straight out behind the body: points far behind most of the mesh, in a narrow beam.
+ * Returns the points that belong to it, a chain of joints along it (root at the body) and the weights of a point
+ * on it (each stretch follows the joint at its start, blending at the joints; the root blends into the hips).
+ */
+function tailOf(meshes: V3[][], H: number) {
+  const all = meshes.flat();
+  const zs = all.map((p) => p[2]).sort((a, b) => a - b);
+  const medZ = zs[Math.floor(zs.length / 2)];
+  const far = all.filter((p) => p[2] < medZ - 0.3 * H);
+  if (far.length < 100) return undefined;
+  const x0 = minOf(far.map((p) => p[0])), x1 = maxOf(far.map((p) => p[0]));
+  const y0 = minOf(far.map((p) => p[1])), y1 = maxOf(far.map((p) => p[1]));
+  if (x1 - x0 > 0.12 * H || y1 - y0 > 0.12 * H) return undefined;
+  const mx = 0.3 * (x1 - x0) + 0.01 * H, my = 0.3 * (y1 - y0) + 0.01 * H;
+  const near = (p: V3) => p[2] < medZ - 0.12 * H && p[0] > x0 - mx && p[0] < x1 + mx && p[1] > y0 - my && p[1] < y1 + my;
+  // (only in the meshes the tail is part of: long hair ending by its root is not tail)
+  const set = new Set<V3>();
+  for (const m of meshes) if (m.filter((p) => p[2] < medZ - 0.3 * H).length >= 50) for (const p of m) if (near(p)) set.add(p);
+  const inTail = (p: V3) => set.has(p);
+  const pts = [...set];
+  const { c, d: d0 } = fitLine(pts);
+  const d: V3 = d0[2] > 0 ? [-d0[0], -d0[1], -d0[2]] : d0; // from the body outwards (backwards)
+  const ts = pts.map((p) => dot(sub(p, c), d));
+  const t0 = minOf(ts), t1 = maxOf(ts);
+  const N = 6;
+  const seg = (t1 - t0) / N;
+  const at = (t: number): V3 => add(c, scale(d, t));
+  const joints = Array.from({ length: N }, (_, k) => at(t0 + k * seg));
+  const weights = (p: V3): [string, number][] => {
+    const s = (dot(sub(p, c), d) - t0) / seg; // in stretches from the root
+    const k = Math.max(0, Math.min(N - 1, Math.floor(s)));
+    const f = Math.max(0, Math.min(1, s - k));
+    const name = (j: number) => (j < 0 ? "hips" : `tail_${Math.min(N - 1, j)}`);
+    if (f > 0.5) return k < N - 1 ? [[name(k), 1.5 - f], [name(k + 1), f - 0.5]] : [[name(k), 1]]; // (the tip follows the last joint)
+    return [[name(k), 0.5 + f], [name(k - 1), 0.5 - f]];
+  };
+  return { inTail, joints, weights };
+}
+
 export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   const W = worldMatrices(json);
   // every primitive, in world space
@@ -537,11 +625,15 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     });
   });
   if (!prims.length) throw new Error("el modelo no tiene mallas");
-  const all = prims.flatMap((p) => p.pos);
-  const minY = Math.min(...all.map((p) => p[1]));
-  const H = Math.max(...all.map((p) => p[1])) - minY;
+  const everything = prims.flatMap((p) => p.pos);
+  const minY = minOf(everything.map((p) => p[1]));
+  const H = maxOf(everything.map((p) => p[1])) - minY;
+  // A long tail sticking out behind her (Android 21's): left out when the joints are placed (it would pull the
+  // spine back), and given a chain of bones of its own from the hips.
+  const tail = tailOf(prims.map((p) => p.pos), H);
+  const all = tail ? everything.filter((p) => !tail.inTail(p)) : everything;
   const Y = (f: number) => minY + f * H;
-  const cx = (Math.min(...all.map((p) => p[0])) + Math.max(...all.map((p) => p[0]))) / 2;
+  const cx = (minOf(all.map((p) => p[0])) + maxOf(all.map((p) => p[0]))) / 2;
 
   // Arms: what sticks out sideways (beyond the hair and the torso), above the waist.
   const armLine = (side: number) => {
@@ -559,7 +651,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       (bins.get(k) ?? bins.set(k, []).get(k)!).push(p);
     }
     // (the innermost quarter can still catch hair or a cape beside the shoulder: left out)
-    const reach0 = Math.max(...pts.map((p) => (p[0] - cx) * side));
+    const reach0 = maxOf(pts.map((p) => (p[0] - cx) * side));
     const inner = 0.17 * H + 0.25 * (reach0 - 0.17 * H);
     for (const b of bins.values()) {
       if (b.length < 3 || med(b.map((p) => (p[0] - cx) * side)) < inner) continue;
@@ -573,7 +665,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // Its depth (front to back): near the shoulder, long hair falling down the back (or a wide sleeve) would pull
       // it backwards, so the arm runs from the body's middle depth (that of the thighs, where nothing hangs over
       // them) at the shoulder to the middle of its outer half.
-      const reach = Math.max(...pts.map((p) => (p[0] - cx) * side));
+      const reach = maxOf(pts.map((p) => (p[0] - cx) * side));
       const outer = pts.filter((p) => (p[0] - cx) * side > (0.17 * H + reach) / 2);
       const thighs = all.filter((p) => p[1] > Y(0.25) && p[1] < Y(0.35)).map((p) => p[2]);
       if (outer.length >= 10 && thighs.length >= 10) {
@@ -652,11 +744,13 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     const k = (hipY - low[1]) / (high[1] - low[1] || 1);
     const hip: V3 = [low[0] + (high[0] - low[0]) * k, hipY, low[2] + (high[2] - low[2]) * k];
     if (Math.abs(hip[0] - cx) < 0.03 * H) hip[0] = cx + side * 0.03 * H;
+    // (baggy trousers, gathered at the ankles: the line through them would put the hip joint far outside her hip)
+    if (Math.abs(hip[0] - cx) > 0.09 * H) hip[0] = cx + side * 0.09 * H;
     const ankle: V3 = [low[0] + (high[0] - low[0]) * ((Y(0.045) - low[1]) / (high[1] - low[1] || 1)), Y(0.045), low[2]];
     const knee = lerp(ankle, hip, 0.5);
     knee[1] += 0.01 * H;
     const foot = all.filter((p) => p[1] < Y(0.03) && (p[0] - cx) * side > 0);
-    const front = foot.length ? Math.max(...foot.map((p) => p[2])) : ankle[2] + 0.05 * H;
+    const front = foot.length ? maxOf(foot.map((p) => p[2])) : ankle[2] + 0.05 * H;
     const toes: V3 = [ankle[0], Y(0.012), ankle[2] + 0.6 * (front - ankle[2])];
     return { hip, knee, ankle, toes };
   };
@@ -666,7 +760,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // Spine, neck and head: heights from the hips and shoulders; depth from the body itself.
   const depthAt = (y: number, halfW: number) => {
     const pts = all.filter((p) => Math.abs(p[1] - y) < 0.01 * H && Math.abs(p[0] - cx) < halfW);
-    return pts.length ? (Math.min(...pts.map((p) => p[2])) + Math.max(...pts.map((p) => p[2]))) / 2 : 0;
+    return pts.length ? (minOf(pts.map((p) => p[2])) + maxOf(pts.map((p) => p[2]))) / 2 : 0;
   };
   let neckY = shoulderY + 0.025 * H;
   let headY = neckY + 0.04 * H;
@@ -676,7 +770,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   {
     const front = (y: number) => {
       const z = all.filter((p) => Math.abs(p[1] - y) < 0.005 * H && Math.abs(p[0] - cx) < 0.015 * H).map((p) => p[2]);
-      return z.length >= 3 ? Math.max(...z) : undefined;
+      return z.length >= 3 ? maxOf(z) : undefined;
     };
     let prev = front(headY);
     for (let y = headY - 0.01 * H; y > shoulderY + 0.03 * H; y -= 0.01 * H) {
@@ -720,8 +814,8 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   for (const p of prims) {
     for (const verts of pieces(p.pos, p.index)) {
       const ys = verts.map((i) => p.pos[i][1]);
-      const top = Math.max(...ys);
-      const bottom = Math.min(...ys);
+      const top = maxOf(ys);
+      const bottom = minOf(ys);
       allPieces.push({ prim: p, verts, top, bottom, headPart: top > Y(0.9) || bottom > headY + 0.01 * H });
     }
   }
@@ -747,14 +841,14 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     for (const h of holes(p.pos, p.index)) {
       const xs = h.map((q) => q[0]);
       const ys = h.map((q) => q[1]);
-      const w = Math.max(...xs) - Math.min(...xs);
-      const hh = Math.max(...ys) - Math.min(...ys);
-      const c: V3 = [(Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2, Math.max(...h.map((q) => q[2]))];
+      const w = maxOf(xs) - minOf(xs);
+      const hh = maxOf(ys) - minOf(ys);
+      const c: V3 = [(maxOf(xs) + minOf(xs)) / 2, (maxOf(ys) + minOf(ys)) / 2, maxOf(h.map((q) => q[2]))];
       // eyes sit in the upper half of the head (an anime head is about 1/6-1/7 of the height), near the middle
       if (c[1] < Math.max(headY + 0.03 * H, Y(0.85)) || c[1] > Y(0.97) || w < 0.01 * H || w > 0.06 * H || hh < 0.006 * H) continue;
       if (Math.abs(c[0] - cx) < 0.008 * H || Math.abs(c[0] - cx) > 0.05 * H) continue;
       if (hh > 0.04 * H || hh > 1.3 * w) continue; // gaps between strands of hair are long and narrow
-      eyeHoles.push({ c, w, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] });
+      eyeHoles.push({ c, w, box: [minOf(xs), maxOf(xs), minOf(ys), maxOf(ys)] });
     }
   }
   let eyePair: [V3, V3] | undefined;
@@ -783,9 +877,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       .map((pc) => {
         const P = pc.verts.map((i) => pc.prim.pos[i]);
         const xs = P.map((q) => q[0]), ys = P.map((q) => q[1]);
-        const w = Math.max(...xs) - Math.min(...xs), hh = Math.max(...ys) - Math.min(...ys);
-        const c: V3 = [(Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2, P.reduce((s2, q) => s2 + q[2], 0) / P.length];
-        return { pc, c, w, hh, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] };
+        const w = maxOf(xs) - minOf(xs), hh = maxOf(ys) - minOf(ys);
+        const c: V3 = [(maxOf(xs) + minOf(xs)) / 2, (maxOf(ys) + minOf(ys)) / 2, P.reduce((s2, q) => s2 + q[2], 0) / P.length];
+        return { pc, c, w, hh, box: [minOf(xs), maxOf(xs), minOf(ys), maxOf(ys)] };
       })
       .filter((e) => e.w > 0.008 * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max(headY + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
       .filter((e) => Math.abs(e.c[0] - hx) > 0.008 * H && Math.abs(e.c[0] - hx) < 0.05 * H);
@@ -836,7 +930,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   const PARENTS: Record<string, string> = { ...(PARENT as Record<string, string>) };
   hairPts.forEach((pts, bin) => {
     if (pts.length < 30) return;
-    const bottom = Math.min(...pts.map((v) => v[1]));
+    const bottom = minOf(pts.map((v) => v[1]));
     if (rootY - bottom < 0.06 * H) return;
     const ys = [0, 0.16, 0.33, 0.5, 0.66, 0.82, 0.96].map((f) => rootY - f * (rootY - bottom));
     const names: string[] = [];
@@ -873,7 +967,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const c: V3 = [0, 1, 2].map((k) => P.reduce((a, q) => a + q[k], 0) / P.length) as V3;
         if (c[0] < box[0] - 0.4 * w || c[0] > box[1] + 0.4 * w || c[1] < lo || c[1] > hi || c[2] < z - 0.01 * H) continue;
         const xs = P.map((q) => q[0]);
-        if (Math.max(...xs) - Math.min(...xs) > 2 * w) continue; // (not a strip across the face)
+        if (maxOf(xs) - minOf(xs) > 2 * w) continue; // (not a strip across the face)
         found.push({ pc, c });
       }
       if (!found.length) continue;
@@ -885,7 +979,76 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     }
   }
 
-  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones, ...lidBones];
+  // A mouth for eyes made of separate pieces (Columbina): the lips are modelled closed, with a slit between them
+  // (open edges along the lip line, the lower lip's just under the upper's), the teeth and tongue behind. A jaw
+  // bone takes the lower lip (fading towards the corners and the chin), the lower teeth and half the tongue, so
+  // the app can open her mouth when she speaks.
+  const jawOf = new Map<unknown, Map<number, number>>();
+  let jawAt: V3 | undefined;
+  if (eyeBoxes.length === 2) {
+    const hx = (eyeBoxes[0].box[0] + eyeBoxes[0].box[1] + eyeBoxes[1].box[0] + eyeBoxes[1].box[1]) / 4; // (the face's middle)
+    const eyeY = (eyeBoxes[0].box[2] + eyeBoxes[0].box[3] + eyeBoxes[1].box[2] + eyeBoxes[1].box[3]) / 4;
+    const eyeZ = Math.min(eyeBoxes[0].z, eyeBoxes[1].z);
+    let best: { pc: (typeof allPieces)[number]; lx: number; rx: number; cy: number; cz: number } | undefined;
+    for (const pc of allPieces) {
+      if (!pc.headPart || eyePieces.has(pc) || pc.verts.length > 3000) continue;
+      const P = pc.verts.map((k) => pc.prim.pos[k]);
+      const cyP = (minOf(P.map((q) => q[1])) + maxOf(P.map((q) => q[1]))) / 2;
+      if (cyP > eyeY - 0.02 * H || cyP < eyeY - 0.15 * H) continue;
+      if (Math.abs((minOf(P.map((q) => q[0])) + maxOf(P.map((q) => q[0]))) / 2 - hx) > 0.01 * H) continue;
+      for (const loop of openLoops(pc.prim.pos, pc.prim.index, new Set(pc.verts))) {
+        const xs = loop.map((q) => q[0]), ys = loop.map((q) => q[1]);
+        const w = maxOf(xs) - minOf(xs), hh = maxOf(ys) - minOf(ys);
+        if (w < 0.008 * H || w > 0.06 * H || hh > 0.1 * w || Math.abs((maxOf(xs) + minOf(xs)) / 2 - hx) > 0.005 * H) continue;
+        const cz = maxOf(loop.map((q) => q[2]));
+        if (cz < eyeZ - 0.03 * H) continue;
+        if (!best || w > best.rx - best.lx) best = { pc, lx: minOf(xs), rx: maxOf(xs), cy: (minOf(ys) + maxOf(ys)) / 2, cz };
+      }
+    }
+    if (best) {
+      const { lx, rx, cy, cz } = best;
+      const mcx = (lx + rx) / 2, half = (rx - lx) / 2;
+      const put = (prim: unknown, k: number, w: number) => w > 0.01 && (jawOf.get(prim) ?? jawOf.set(prim, new Map()).get(prim)!).set(k, w);
+      for (const pc of allPieces) {
+        if (!pc.headPart || eyePieces.has(pc) || lidPieces.has(pc) || hairPiece(pc)) continue;
+        const P = pc.verts.map((k) => pc.prim.pos[k]);
+        const mn = [0, 1, 2].map((k) => minOf(P.map((q) => q[k]))), mx = [0, 1, 2].map((k) => maxOf(P.map((q) => q[k])));
+        if (mx[0] < mcx - 2.5 * half || mn[0] > mcx + 2.5 * half || mn[1] > cy + half || mx[1] < cy - 3 * half) continue;
+        // (small pieces inside the mouth, behind the lips: the lower teeth go with the jaw, the tongue halfway)
+        if (pc !== best.pc && mn[0] > mcx - 1.3 * half && mx[0] < mcx + 1.3 * half && mn[1] > cy - half && mx[1] < cy + half && mx[2] <= cz + 0.002 * H) {
+          const c = (mn[1] + mx[1]) / 2;
+          const w = c < cy - 0.1 * half ? 1 : c < cy + 0.1 * half ? 0.5 : 0;
+          for (const k of pc.verts) put(pc.prim, k, w);
+          continue;
+        }
+        for (const k of pc.verts) {
+          const q = pc.prim.pos[k];
+          const depth = cy - q[1];
+          if (depth <= 0) continue;
+          const width = half * (1 + 0.9 * Math.min(1, depth / half));
+          const wx = Math.max(0, 1 - ((q[0] - mcx) / width) ** 2);
+          const wy = depth < 0.3 * half ? 1 : Math.max(0, 1 - (depth - 0.3 * half) / (1.5 * half));
+          const wz = smooth((q[2] - (cz - 1.5 * half)) / (0.7 * half));
+          put(pc.prim, k, wx * wy * wz);
+        }
+      }
+      jawAt = [mcx, cy - 0.5 * half, cz - 1.5 * half];
+    }
+  }
+  if (jawAt) {
+    J.jaw = jawAt;
+    PARENTS.jaw = "head";
+  }
+  const tailBones: string[] = [];
+  if (tail) {
+    tail.joints.forEach((q, k) => {
+      const name = `tail_${k}`;
+      J[name] = q;
+      PARENTS[name] = k === 0 ? "hips" : `tail_${k - 1}`;
+      tailBones.push(name);
+    });
+  }
+  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones, ...lidBones, ...(jawAt ? ["jaw"] : []), ...tailBones];
   const bi = new Map<string, number>(bones.map((b, i) => [b, i]));
 
   // (an arm hanging by the body: its sleeve, which the line through the middle of the arm reaches less well, is
@@ -896,7 +1059,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // beyond it (a fitted sleeve or the torso leave a gap there).
   const looseOn = (pc: { prim: { pos: V3[] }; verts: number[] }, a: ReturnType<typeof armLine>, side: number) => {
     const tW = dot(sub(a.wrist, a.shoulder), a.d);
-    let on = 0, band = 0;
+    let on = 0, band = 0, upper = 0;
     for (const i of pc.verts) {
       const q = pc.prim.pos[i];
       if ((q[0] - cx) * side < 0.05 * H) continue;
@@ -907,8 +1070,10 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       const rad = armRadius(a, t);
       if (r < rad) on++;
       else if (r < rad + LOOSE * H) band++;
+      if (t < 0.5 * tW && r < rad + LOOSE * H) upper++;
     }
-    return on >= 20 && band >= 0.3 * on;
+    // (cloth that reaches up the arm: bracelets and cuffs at the wrist are not loose cloth)
+    return on >= 20 && band >= 0.3 * on && upper >= 10;
   };
 
   // ---------- weights ----------
@@ -1123,7 +1288,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   const loosePieces: { pc: (typeof allPieces)[number]; l: { left: boolean; right: boolean }; box: number[] }[] = [];
   const boxOf = (pc: (typeof allPieces)[number]) => {
     const P = pc.verts.map((i) => pc.prim.pos[i]);
-    return [0, 1, 2].flatMap((k) => [Math.min(...P.map((q) => q[k])), Math.max(...P.map((q) => q[k]))]);
+    return [0, 1, 2].flatMap((k) => [minOf(P.map((q) => q[k])), maxOf(P.map((q) => q[k]))]);
   };
   const setLoose = (pc: (typeof allPieces)[number], l: { left: boolean; right: boolean }) => {
     const m = looseOf.get(pc.prim) ?? looseOf.set(pc.prim, new Map()).get(pc.prim)!;
@@ -1172,6 +1337,15 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     for (const [pc, name] of lidPieces) if (pc.prim === p) for (const i of pc.verts) lidOf.set(i, name);
     const skinVerts = new Set<number>();
     for (const pc of bodySkin) if (pc.prim === p) for (const i of pc.verts) skinVerts.add(i);
+    // (a piece lying wholly at the wrist and beyond, e.g. a glove with a flared cuff: all of it is arm, even
+    // where it stands out beyond the arm's usual width)
+    for (const pc of allPieces) {
+      if (pc.prim !== p || pc.headPart || eyePieces.has(pc)) continue;
+      for (const [a, side] of [[armL, 1], [armR, -1]] as const) {
+        const tW = dot(sub(a.wrist, a.shoulder), a.d);
+        if (pc.verts.every((i) => dot(sub(p.pos[i], a.shoulder), a.d) > 0.85 * tW && (p.pos[i][0] - cx) * side > 0.15 * H)) for (const i of pc.verts) skinVerts.add(i);
+      }
+    }
     const joined = new Set<number>(); // pieces with both feet in them, touching in the middle
     for (const pc of allPieces) {
       if (pc.prim !== p || pc.headPart) continue;
@@ -1192,7 +1366,13 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     const jb = Buffer.alloc(p.pos.length * 8);
     const wb = Buffer.alloc(p.pos.length * 16);
     p.pos.forEach((v, i) => {
-      const ws = weightsOf(v, part[i], looseOf.get(p)?.get(i), joined.has(i), skinVerts.has(i), lidOf.get(i)).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      let ws0 = tail?.inTail(v) ? tail.weights(v) : weightsOf(v, part[i], looseOf.get(p)?.get(i), joined.has(i), skinVerts.has(i), lidOf.get(i));
+      const jw = jawOf.get(p)?.get(i);
+      if (jw) {
+        const t0 = ws0.reduce((a, [, x]) => a + x, 0) || 1;
+        ws0 = [...ws0.map(([b, x]) => [b, (x / t0) * (1 - jw)] as [string, number]), ["jaw", jw]];
+      }
+      const ws = ws0.sort((a, b) => b[1] - a[1]).slice(0, 4);
       const total = ws.reduce((s, [, x]) => s + x, 0) || 1;
       if (!ws.length) ws.push(["hips", 1]);
       ws.forEach(([b, x], k) => {

@@ -176,6 +176,16 @@ export function addSpringChains(vrm: VRM, hairDamping = 0): VRMSpringBoneManager
       }
     }
   }
+  // A tail chain made by the server's automatic rig ("rig_tail_<k>", from the hips): it keeps the shape it was
+  // modelled in and only sways a little as she moves, far behind the body (no obstacles).
+  const tailRoot = vrm.scene.getObjectByName("rig_tail_0");
+  for (let o: THREE.Object3D | undefined = tailRoot; o; ) {
+    const next: THREE.Object3D | undefined = o.children.find((c) => /^rig_tail_\d+$/.test(c.name));
+    if (!next) break;
+    mgr.addJoint(new VRMSpringBoneJoint(o, next, { stiffness: 2.5, dragForce: 0.6, gravityPower: 0.03, gravityDir: new THREE.Vector3(0, -1, 0), hitRadius: 0.02 }, []));
+    count++;
+    o = next;
+  }
   // Chains named by part ("hair FA01", "Clothes Skirt CSA.001.L", "Clothes Veil ...", "Clothes Tail FB02.L"):
   // each one swings from its root, with the body as obstacles.
   const NAMED = /^(hair|clothes[ _](tail|skirt|flap|veil|acc|cloth))/i; // (not wings: they hold their shape) // (three.js turns spaces into "_")
