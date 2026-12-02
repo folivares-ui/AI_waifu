@@ -24,6 +24,7 @@ describe("characters", () => {
       ["ai-hoshino", "Ai Hoshino", true],
       ["castorice", "Castorice", true],
       ["caulifla", "Caulifla", true],
+      ["columbina", "Columbina", true],
       ["default", "Rice Shower", true],
       ["midnight", "Midnight", true],
       ["nicole", "Nicole", true],

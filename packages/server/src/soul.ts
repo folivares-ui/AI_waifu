@@ -11,7 +11,7 @@ function clampMotion(m: MotionStyle): MotionStyle {
     if (Array.isArray(e) && e.length === 3 && e.every((v) => typeof v === "number" && Number.isFinite(v))) pose[b] = e.map((v) => Math.min(Math.PI, Math.max(-Math.PI, v))) as [number, number, number];
   }
   return {
-    energy: c(m.energy, 0.3, 2.5), tempo: c(m.tempo, 0.5, 2), bounce: c(m.bounce, 0, 1), fidget: c(m.fidget, 0, 1), armRelax: c(m.armRelax, 0, 1), hipSway: c(m.hipSway, 0, 1),
+    energy: c(m.energy, 0.3, 2.5), tempo: c(m.tempo, 0.5, 2), bounce: c(m.bounce, 0, 1), fidget: c(m.fidget, 0, 1), armRelax: c(m.armRelax, 0, 1), hipSway: c(m.hipSway, 0, 1), hairDamping: c(m.hairDamping, 0, 1),
     ...(Object.keys(pose).length ? { idlePose: pose } : {}),
   };
 }

@@ -381,6 +381,28 @@ function rescale(json: Gltf, s: number) {
   }
 }
 
+/** Moves the whole model so the middle of its feet-to-head column stands at x = 0, z = 0 (a wrapper root node). */
+function recenter(json: Gltf, bin: Buffer) {
+  let pts: number[][];
+  try {
+    pts = restShape(json as unknown as RigGltf, bin).flatMap((p) => p.pos);
+  } catch {
+    return;
+  }
+  if (pts.length < 10) return;
+  const ys = pts.map((p) => p[1]).sort((a, b) => a - b);
+  const lo = ys[0], hi = ys[ys.length - 1];
+  // the body's middle line: the median of the lower half (legs and hips; arms or a held object do not shift it)
+  const low = pts.filter((p) => p[1] < lo + 0.5 * (hi - lo));
+  const med = (a: number[]) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const cx = med(low.map((p) => p[0])), cz = med(low.map((p) => p[2]));
+  if (Math.hypot(cx, cz) < 0.02 * (hi - lo)) return;
+  const scene = json.scenes?.[json.scene ?? 0];
+  if (!scene?.nodes?.length) return;
+  json.nodes.push({ name: "recentered", translation: [-cx, 0, -cz], children: [...scene.nodes] } as Gltf["nodes"][number]);
+  scene.nodes = [json.nodes.length - 1];
+}
+
 // ---------- bones by shape (names unreadable) ----------
 
 /**
@@ -637,6 +659,8 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
   let bin = read.bin;
   const v1 = json.extensions?.VRMC_vrm;
   const v0 = json.extensions?.VRM;
+  // (a statue: no skeleton at all in the file, as opposed to one whose skeleton is replaced below)
+  const statue = needsRig(json as unknown as RigGltf);
   let empty1 = v1 && Object.keys(v1.humanoid?.humanBones ?? {}).length === 0;
   let empty0 = v0 && (v0.humanoid?.humanBones ?? []).length === 0;
   if (!empty1 && !empty0 && bin && brokenRig(json, bin)) {
@@ -653,6 +677,9 @@ export function fixVrm(buf: Buffer): { fixed: Buffer; bones: number; scale?: num
   const shifted = !empty1 && !empty0 ? fixShiftedArms(json) : 0;
   if (!empty1 && !empty0 && scale === undefined && !shifted) return undefined;
   if (scale !== undefined) rescale(json, scale);
+  // A statue standing away from the origin (an export that kept its scene offset) is moved to it before rigging:
+  // the app frames and turns her about the origin.
+  if (rig && statue) recenter(json, bin!);
   let bones = 0;
   if (rig) {
     // A statue (no skeleton at all): give it one. Done after resizing, so the skeleton has a person's size.

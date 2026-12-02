@@ -127,7 +127,7 @@ const CHAIN_LINK = /^Sp_\w+_\d\d(_\d{3,4})?$/;
  */
 const BACK_DOWN = new THREE.Vector3(0, -1, -0.4).normalize();
 
-export function addSpringChains(vrm: VRM): VRMSpringBoneManager | undefined {
+export function addSpringChains(vrm: VRM, hairDamping = 0): VRMSpringBoneManager | undefined {
   if (vrm.springBoneManager && vrm.springBoneManager.joints.size > 0) return undefined;
   const mgr = new VRMSpringBoneManager();
   let count = 0;
@@ -167,7 +167,7 @@ export function addSpringChains(vrm: VRM): VRMSpringBoneManager | undefined {
         const d = next.getWorldPosition(new THREE.Vector3()).sub(o.getWorldPosition(new THREE.Vector3())).normalize();
         const hang = Math.max(0, -d.y);
         const settings = long
-          ? { stiffness: 1.0 + (1 - hang) * 3, dragForce: 0.4, gravityPower: 0.12, gravityDir: BACK_DOWN, hitRadius: 0.02 * size }
+          ? { stiffness: 1.0 + (1 - hang) * 3, dragForce: 0.4 + 0.5 * hairDamping, gravityPower: 0.12, gravityDir: BACK_DOWN, hitRadius: 0.02 * size }
           : { stiffness: 0.55 + (1 - hang) * 3, dragForce: 0.35, gravityPower: 0.35 * hang * hang, gravityDir: new THREE.Vector3(0, -1, 0), hitRadius: 0.02 * size };
         const high = next.getWorldPosition(new THREE.Vector3()).y > shoulderLine - 0.08 * size;
         mgr.addJoint(new VRMSpringBoneJoint(o, next, settings, [high ? upperGroup : group])); // (a lock of hair is about this thick)

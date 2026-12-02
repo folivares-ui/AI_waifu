@@ -194,7 +194,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         }
         if (import.meta.env.DEV) console.info(`[avatar] arm poses solved: ${Object.keys(armPoses).join(", ") || "none"}`);
         touchMap = new TouchMap(v);
-        springs = addSpringChains(v);
+        springs = addSpringChains(v, live.current.motion?.hairDamping ?? 0);
         if (hidden.length || tooned || rig || springs) {
           console.info(`[avatar] converted model: ${tooned} materials made toon, hidden: [${hidden.join(", ")}], face rig: ${rig ? [...rig.channels].join(",") : "none"}, hair springs: ${springs ? springs.joints.size : 0}`);
         }
