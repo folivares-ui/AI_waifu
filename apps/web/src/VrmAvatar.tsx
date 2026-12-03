@@ -6,6 +6,7 @@ import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
 import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setAnimeShading, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
 import { DrawnMouth, placeAt, type MouthPlace } from "./drawnMouth";
+import { PaintedLid } from "./paintedLid";
 import { applyAppearance, brushAt, colourAt, indexMeshes, pickAt, pieceOf, showSelection, triangleCentres, type AppearanceEdit, type Finish, type Selection } from "./appearance";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
 import { solveArmPoses, type ArmSolutions } from "./armIK";
@@ -160,6 +161,9 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
     // Eyelid bones the app adds to models whose eyes and lashes are separate pieces (no face rig).
     type Lid = [THREE.Object3D, THREE.Vector3, THREE.Vector3]; // bone, rest position, her 'up' in the parent's space (per metre)
     let lids: { eyes: Lid[]; upper: Lid[]; lower: Lid[]; h: number; sheets: LidSheet[] } | undefined;
+    // Eyes only painted on a strip across the face, with no lashes of their own to bring down (see paintedLid.ts).
+    let painted: PaintedLid | undefined;
+    let paintedCur = 0;
     const lidCur = { close: 0, raise: 0, wide: 0 };
     // A jaw bone the app adds to such models when their lips have a slit between them: it opens her mouth to speak.
     let jaw: { bone: Lid; drop: number } | undefined;
@@ -320,6 +324,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         rig = BoneFaceRig.detect(v); // must run in the rest pose
         autoRigged = !!v.humanoid.getRawBoneNode("hips")?.name.startsWith("rig_");
         lids = undefined;
+        painted?.dispose();
+        painted = undefined;
         jaw = undefined;
         // (the face rig may have only a mouth, made from the mesh: the app's eyelid bones then close the eyes)
         if (autoRigged && !rig?.channels.has("blink")) {
@@ -358,6 +364,12 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
                 : [];
               lids = { eyes, upper: up, lower: lo, h, sheets };
             }
+          }
+          if (!lids && up.length === 0 && eyeL && eyeR) {
+            painted = PaintedLid.build(v.scene, [eyeL, eyeR]);
+            // (a painted eye turned on its bone goes into the face on one side: such eyes stay put, her head looks)
+            if (painted && v.lookAt) v.lookAt.autoUpdate = false;
+            if (import.meta.env.DEV) console.info(`[avatar] painted eyelids: ${painted ? "yes" : "no"}`);
           }
         }
         // No mouth of her own at all (no "aa" expression that moves anything, no jaw or lip bones, no slit in the
@@ -472,7 +484,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       if (reaction && env === 0 && t > reaction.start + 1) reaction = undefined;
       if (re && env > 0) for (const [n, w] of Object.entries(re.expr)) target[n] = Math.max(target[n] ?? 0, w * env);
       // A skeleton made by the app with eye bones but no face rig (eyes as separate pieces in front of the face).
-      if (autoRigged && (lids || jaw)) {
+      if (autoRigged && (lids || jaw || painted)) {
         const blink = Math.max(0, target.blink ?? 0);
         if (lids) {
           // Eyelids from the lash strips: blinks, smiling or narrowed eyes, wide-open surprise.
@@ -507,7 +519,14 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           const [o, r, up] = jaw.bone;
           o.position.copy(r).addScaledVector(up, -jawCur * jaw.drop);
         }
-        if (!lids) {
+        if (painted) {
+          // blinks, and eyes half shut when she smiles (or is petted: the reaction blinks)
+          const want: Partial<Record<Channel, number>> = { ...RIG_POSES[faceEmotion] };
+          if (re && env > 0) for (const [c, w] of Object.entries(re.rig)) want[c as Channel] = Math.max(want[c as Channel] ?? 0, (w ?? 0) * env);
+          const half = Math.min(0.6, 0.5 * (want.eyeSmile ?? 0) + 0.3 * (want.squint ?? 0));
+          paintedCur = lerp(paintedCur, half, Math.min(1, dt * 6));
+          painted.apply(paintedCur + blink * (1 - paintedCur));
+        } else if (!lids) {
           for (const n of ["leftEye", "rightEye"]) {
             const e = vrm.humanoid.getRawBoneNode(n as never);
             if (e) e.scale.y = 1 - 0.9 * blink;

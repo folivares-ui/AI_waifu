@@ -80,10 +80,11 @@ export class DrawnMouth {
   /** Shown a little open whatever she says (placing it by hand: the user must see where it is). */
   preview = false;
 
-  private constructor(mesh: THREE.Mesh, place: MouthPlace) {
+  /** `metre`: one metre in the head bone's units (converted models can be scaled on their bones). */
+  private constructor(mesh: THREE.Mesh, place: MouthPlace, metre: number) {
     this.mesh = mesh;
     this.place = place;
-    this.drop = Math.min(0.012, 0.3 * place.width);
+    this.drop = Math.min(0.012 * metre, 0.3 * place.width);
   }
 
   /** Her head's axes in its own space: right, up and forward as they were in the rest pose (VRM faces +z). */
@@ -139,7 +140,9 @@ export class DrawnMouth {
       const hit = ray.intersectObjects(targets, false)[0];
       profile.push({ y, z: hit?.point.z });
     }
-    const y = mouthHeight(mid.y, ed, profile) ?? mid.y - 0.85 * ed;
+    // (a mouth painted on a strip of its own: the app's rig marks where it is)
+    const mark = vrm.scene.getObjectByName("rig_mouth");
+    const y = mark ? mark.getWorldPosition(new THREE.Vector3()).y : mouthHeight(mid.y, ed, profile) ?? mid.y - 0.85 * ed;
     if (import.meta.env?.DEV) console.info(`[avatar] drawn mouth: eyes ${ed.toFixed(3)} apart, mouth ${(mid.y - y).toFixed(3)} below them`);
     const world = new THREE.Vector3(mid.x, y, mid.z);
     const local = head.worldToLocal(world.clone());
@@ -156,29 +159,33 @@ export class DrawnMouth {
     const { right, up, fwd, q } = DrawnMouth.axes(head);
     const centre = new THREE.Vector3(...place.at);
     const half = place.width / 2;
+    const metre = 1 / (head.getWorldScale(new THREE.Vector3()).x || 1);
     const targets = surfaces(vrm);
-    // How far forward the skin is along the lip line and a little under it (the opening is bent onto it).
+    // How far forward her face is along the lip line and down to the bottom of the opening, wide open: the opening
+    // lies flat just in front of the most forward of it, so the lips (often pieces of their own, bulging out over
+    // the skin) never cover it.
     const N = 6;
-    const front: number[][] = [];
-    for (const dy of [0, -0.45]) {
-      const row: number[] = [];
-      for (let k = -N; k <= N; k++) {
-        const p = centre.clone().addScaledVector(right, (k / N) * half).addScaledVector(up, dy * half);
+    const deepest = Math.min(0.012 * metre, 0.3 * place.width) * 0.8 * 0.7;
+    const front: number[] = [];
+    for (let k = -N; k <= N; k++) {
+      let z = -Infinity;
+      for (const f of [0, 0.33, 0.66, 1]) {
+        const p = centre.clone().addScaledVector(right, (k / N) * half).addScaledVector(up, -f * deepest);
         const s = DrawnMouth.skinAt(vrm, head, p, targets);
-        row.push(s ? s.clone().sub(centre).dot(fwd) : NaN);
+        if (s) z = Math.max(z, s.clone().sub(centre).dot(fwd));
       }
-      const ok = row.filter(Number.isFinite);
-      front.push(row.map((z) => (Number.isFinite(z) ? z : ok.length ? Math.min(...ok) : 0)));
+      front.push(z);
     }
+    const ok = front.filter(Number.isFinite);
+    // (each column at least as far forward as its neighbours: the bulge of a lip between two samples)
+    const zs = front.map((z, k) => Math.max(...[front[k - 1], z, front[k + 1]].filter((x): x is number => x !== undefined && Number.isFinite(x)), ok.length ? Math.min(...ok) : 0));
     const geo = new THREE.ShapeGeometry(lensShape(), 12);
     // (drawn in a frame lined up with her rest pose: x right, y up, z forward; scaled to the mouth when shown)
     const pa = geo.attributes.position;
     for (let i = 0; i < pa.count; i++) {
       const u = (Math.max(-1, Math.min(1, pa.getX(i))) + 1) * N;
       const k = Math.min(2 * N - 1, Math.floor(u));
-      const at = (row: number[]) => row[k] + (row[k + 1] - row[k]) * (u - k);
-      const t = Math.min(1, Math.max(0, -pa.getY(i))); // 0 on the lip line, 1 at the bottom of the opening
-      pa.setZ(i, at(front[0]) * (1 - t) + at(front[1]) * t + 0.0005);
+      pa.setZ(i, zs[k] + (zs[k + 1] - zs[k]) * (u - k) + 0.0008 * metre);
     }
     const mesh = new THREE.Mesh(
       geo,
@@ -191,7 +198,7 @@ export class DrawnMouth {
     mesh.position.copy(centre);
     mesh.quaternion.copy(q);
     head.add(mesh);
-    return new DrawnMouth(mesh, place);
+    return new DrawnMouth(mesh, place, metre);
   }
 
   /** Opens it: `open` 0..1. Only its width and height are scaled; the bend onto the skin stays as measured. */

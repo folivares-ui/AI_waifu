@@ -845,6 +845,15 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     }
     return n >= 20;
   };
+  // (the face's lower half, in front in the middle: the chin, the mouth; hair does not hang there)
+  const hasChin = (pc: { prim: { pos: V3[] }; verts: number[] }) => {
+    let face = 0;
+    for (const i of pc.verts) {
+      const q = pc.prim.pos[i];
+      if (Math.abs(q[0] - cx) < 0.02 * H && q[1] > J.head[1] - 0.04 * H && q[1] < J.head[1] + 0.02 * H && q[2] > J.head[2] + 0.03 * H) face++;
+    }
+    return face >= 10;
+  };
   // ...or that wraps all the way around the chest (the skin of the torso joined to the head, e.g. Android 21's
   // model): hair hangs down the back and the sides, it does not close around the front of the body
   const wrapsChest = (pc: { prim: { pos: V3[] }; verts: number[] }) => {
@@ -857,13 +866,8 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     // (across the body's middle, on both sides of it)
     const xs = pc.verts.filter((i) => pc.prim.pos[i][1] > y0 && pc.prim.pos[i][1] < y1).map((i) => pc.prim.pos[i][0]);
     if (!(minOf(xs) < cx - 0.04 * H && maxOf(xs) > cx + 0.04 * H)) return false;
-    // (and the face's lower half, in front in the middle: the chin, the mouth; hair does not hang there)
-    let face = 0;
-    for (const i of pc.verts) {
-      const q = pc.prim.pos[i];
-      if (Math.abs(q[0] - cx) < 0.02 * H && q[1] > J.head[1] - 0.04 * H && q[1] < J.head[1] + 0.02 * H && q[2] > J.head[2] + 0.03 * H) face++;
-    }
-    if (face < 10) return false;
+    // (and the face's lower half: hair does not hang there)
+    if (!hasChin(pc)) return false;
     for (const i of pc.verts) {
       const q = pc.prim.pos[i];
       if (q[1] <= y0 || q[1] >= y1) continue;
@@ -873,7 +877,20 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     }
     return sectors.size >= 15;
   };
-  const bodySkin = new Set(allPieces.filter((pc) => pc.headPart && ((wrapsForearm(pc, armL) && wrapsForearm(pc, armR)) || wrapsChest(pc))));
+  // ...or the skin of the throat and the neckline, joined up under the chin to the inside of the head (Tsunade's
+  // model): it reaches the top of the head, and it hangs below the neck like long hair, so it got swinging hair
+  // bones and her throat came away in flaps. Hair does not cover the middle of the throat and the neckline in
+  // front, and this piece stops above the chest (a braid worn in front hangs lower).
+  const coversThroat = (pc: { prim: { pos: V3[] }; verts: number[]; bottom: number }) => {
+    if (pc.bottom < J.chest[1]) return false;
+    let n = 0;
+    for (const i of pc.verts) {
+      const q = pc.prim.pos[i];
+      if (Math.abs(q[0] - cx) < 0.02 * H && q[1] > J.upperChest[1] - 0.04 * H && q[1] < J.neck[1] && q[2] > J.neck[2] + 0.03 * H) n++;
+    }
+    return n >= 8;
+  };
+  const bodySkin = new Set(allPieces.filter((pc) => pc.headPart && ((wrapsForearm(pc, armL) && wrapsForearm(pc, armR)) || wrapsChest(pc) || coversThroat(pc))));
   for (const pc of bodySkin) pc.headPart = false;
 
   // Eyes: a mirrored pair of openings in the face (pieces of the head), at eye height.
@@ -911,6 +928,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // eye bones, so she can look around.
   const eyePieces = new Map<Piece, "leftEye" | "rightEye">();
   let eyeHalves = false;
+  let mouthBand: { at: V3; w: number } | undefined;
   const bridges = new Set<Piece>(); // (the middle of a band cut in halves: stays with the head)
   const eyeBoxes: { bone: "leftEye" | "rightEye"; box: number[]; z: number }[] = [];
   if (!eyePair) {
@@ -960,6 +978,15 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const w = maxOf(xs) - minOf(xs), hh = maxOf(ys) - minOf(ys), cy = (maxOf(ys) + minOf(ys)) / 2;
         if (Math.abs((maxOf(xs) + minOf(xs)) / 2 - hx) > 0.003 * H || w < 0.016 * H || w > 0.1 * H || hh > 0.035 * H || hh > 0.5 * w) continue;
         if (cy < Math.max(headY + 0.02 * H, Y(0.8)) || cy > Y(0.97)) continue;
+        // (a band low on the face is the mouth: lips and teeth drawn on a strip, with the lips' strip in front of it
+        // like lashes. The eyes are a good way up from the jaw towards the top of the head; Tsunade's mouth band was
+        // taken for her eyes, and her mouth blinked while her eyes stayed open)
+        if (cy < headY + 0.3 * (Y(1) - headY)) {
+          // (kept as the place of her mouth, for the mouth the app draws there when she speaks)
+          const front = maxOf(pc.verts.map((i) => pc.prim.pos[i][2]));
+          if (!mouthBand || w > mouthBand.w) mouthBand = { at: [(maxOf(xs) + minOf(xs)) / 2, cy, front], w };
+          continue;
+        }
         const mid = 0.1 * (w / 2);
         const l = pc.verts.filter((i) => pc.prim.pos[i][0] > hx + mid), r = pc.verts.filter((i) => pc.prim.pos[i][0] < hx - mid);
         if (l.length < 8 || r.length < 8) continue;
@@ -1069,6 +1096,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         if (c[0] < box[0] - 0.4 * w || c[0] > box[1] + 0.4 * w || c[1] < lo || c[1] > hi || c[2] < z - 0.01 * H) continue;
         const xs = P.map((q) => q[0]);
         if (maxOf(xs) - minOf(xs) > 2 * wEye) continue; // (not a strip across the face)
+        // (on this eye's side of the face: not a mark between the eyes, like Tsunade's diamond on her forehead)
+        const ex = (box[0] + box[1]) / 2 - J.head[0];
+        if ((c[0] - J.head[0]) * Math.sign(ex) < 0.4 * Math.abs(ex)) continue;
         found.push({ pc, c });
       }
       if (!found.length) continue;
@@ -1140,6 +1170,12 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     J.jaw = jawAt;
     PARENTS.jaw = "head";
   }
+  // A mouth only painted, on a strip of its own low on the face: a bone with nothing on it marks where it is.
+  const mouthMark = !jawAt && eyeHalves && mouthBand && mouthBand.at[1] < J.leftEye[1] ? mouthBand.at : undefined;
+  if (mouthMark) {
+    J.mouth = mouthMark;
+    PARENTS.mouth = "head";
+  }
   const tailBones: string[] = [];
   if (tail) {
     tail.joints.forEach((q, k) => {
@@ -1149,7 +1185,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       tailBones.push(name);
     });
   }
-  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones, ...lidBones, ...(jawAt ? ["jaw"] : []), ...tailBones];
+  const bones = [...RIG_BONES.filter((b) => J[b]), ...hairBones, ...lidBones, ...(jawAt ? ["jaw"] : []), ...(mouthMark ? ["mouth"] : []), ...tailBones];
   const bi = new Map<string, number>(bones.map((b, i) => [b, i]));
 
   // (an arm hanging by the body: its sleeve, which the line through the middle of the arm reaches less well, is
