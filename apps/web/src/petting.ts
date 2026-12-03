@@ -33,7 +33,7 @@ const SENSITIVE: Reaction = {
 
 export const REACTIONS: Record<TouchRegion, Reaction> = {
   // Head pats: pure bliss, eyes closed, leaning into the hand, ears relaxed.
-  head: { expr: { happy: 1 }, rig: { eyeSmile: 1, mouthSmile: 1, browUp: 0.25, earsDroop: 0.35 }, tiltToward: 0.16, pitch: 0.1, fx: { glyph: "♥", color: "#ff7aa5" } },
+  head: { expr: { happy: 1 }, rig: { eyeSmile: 1, blink: 0.9, mouthSmile: 1, browUp: 0.25, earsDroop: 0.35 }, tiltToward: 0.16, pitch: 0.1, fx: { glyph: "♥", color: "#ff7aa5" } },
   // Ears are ticklish: they flick, she squeaks.
   ears: { expr: { surprised: 0.6, relaxed: 0.4 }, rig: { eyeWide: 0.5, browUp: 0.7, mouthOpen: 0.25, mouthNarrow: 0.5 }, earWiggle: true, tiltToward: 0.1, fx: { glyph: "♪", color: "#b7a8ff" } },
   // Cheeks: shy and happy, nuzzles the hand.

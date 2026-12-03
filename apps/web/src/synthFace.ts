@@ -37,7 +37,7 @@ export interface FaceMorphs {
   brows: { mesh: number; verts: number[] }[];
   /** Eyes that get new eyelids instead of stretched skin. */
   curtains: CurtainEye[];
-  info: { eyes: number; gap: number[]; mouthWidth?: number; moved: number; restClose?: number };
+  info: { eyes: number; gap: number[]; mouthWidth?: number; moved: number; restClose?: number; inside?: MouthInside };
 }
 
 /** Channels built for faces with no bones at all (eyebrows and mouth shapes). */
@@ -512,6 +512,17 @@ interface Mouth {
   gap: number;
 }
 
+/** Where a dark inside of the mouth goes (face frame), for mouths with nothing inside them (see MouthInside use). */
+export interface MouthInside {
+  cx: number;
+  cy: number;
+  cz: number;
+  half: number;
+  drop: number;
+  /** Lips painted on a skin that goes on over them: the skin's front along the lip line, corner to corner. */
+  front?: number[];
+}
+
 /** The mouth slit: a hole of the face mesh between the two corners, much wider than tall. */
 function findMouth(meshes: FaceMeshIn[], face: number, corners: [V3, V3]): Mouth | undefined {
   const [a, b] = corners;
@@ -579,7 +590,9 @@ function lowerJaw(m: FaceMeshIn, mo: Mouth): Uint8Array {
   const pos = new Map<number, V3>();
   for (let i = 0; i < n; i++) if (!pos.has(w[i])) pos.set(w[i], vtx(m, i));
   const depth = (p: V3) => mo.lip(p[0]) - p[1];
-  const allowed = (p: V3) => p[2] > mo.cz - 0.04 && depth(p) < 0.05 && (depth(p) > 0.002 || Math.abs(p[0] - mo.cx) < mo.half * 0.9);
+  // (never above the lip line: a mouth modelled as a closed pocket joins the lips inside, and the fill would
+  // come out on the upper lip and run up the face, Ririsa)
+  const allowed = (p: V3) => p[2] > mo.cz - 0.04 && depth(p) > -0.0015 && depth(p) < 0.05 && (depth(p) > 0.002 || Math.abs(p[0] - mo.cx) < mo.half * 0.9);
   const seen = new Set<number>();
   const queue: number[] = [];
   for (const [id, p] of pos) {
@@ -890,6 +903,33 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
     });
   }
 
+  // Eyes that are meshes of their own drawn in front of the skin (Ririsa): the skin closing behind them would leave
+  // them in sight, so once the eye is nearly shut they sink out of sight (see SynthFace.apply). A mesh counts as
+  // one when all of it lies in the eye openings and the lids do not carry it (lashes, which close with them).
+  if (found.every((f) => !f.eye.curtain)) {
+    const boxes = found.map(({ eye }) => {
+      const cols = [...eye.top.keys()].filter((k) => isFinite(eye.top[k]));
+      return {
+        x0: eye.x0 + cols[0] * RES - 0.006,
+        x1: eye.x0 + cols[cols.length - 1] * RES + 0.006,
+        y0: Math.min(...cols.map((k) => eye.bottom[k])) - eye.gmax,
+        y1: Math.max(...cols.map((k) => eye.top[k])) + eye.gmax,
+      };
+    });
+    const faces = new Set(found.map((f) => f.face));
+    meshes.forEach((m, mi) => {
+      if (faces.has(mi) || upper[mi]) return;
+      const n = m.pos.length / 3;
+      let head = 0, inEye = 0;
+      for (let i = 0; i < n; i++) {
+        if (!m.onHead[i]) continue;
+        head++;
+        const q = vtx(m, i);
+        if (boxes.some((b) => q[0] >= b.x0 && q[0] <= b.x1 && q[1] >= b.y0 && q[1] <= b.y1)) inEye++;
+      }
+      if (head >= 3 && head >= 0.9 * n && inEye >= 0.9 * head) for (let i = 0; i < n; i++) sink(mi, i);
+    });
+  }
   const extra: Record<string, (Float32Array | undefined)[]> = {};
   if (hide.some(Boolean)) extra[EYE_HIDE] = hide;
   void lashFwd;
@@ -906,6 +946,7 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
 
   let mouthWidth: number | undefined;
   let restClose: number | undefined;
+  let inside: MouthInside | undefined;
   const corners = mouthCorners ?? (eyes.length === 2 ? guessMouthCorners(meshes[found[0].face], eyes as [V3, V3]) : undefined);
   if (corners) {
     const mo = findMouth(meshes, found[0].face, corners);
@@ -934,6 +975,35 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
       }
       // The inside of the mouth (teeth, tongue) where it meets the lips moves with them; deeper, its lower half
       // drops like the jaw.
+      // (a closed mouth with no teeth or tongue behind it, only a pocket of skin: opening it would show skin, and
+      // her mouth would not seem to move. It gets a dark inside, Ririsa)
+      if (mo.gap < 0.15 * mouthWidth && !meshes.some((m, mi) => mi !== face && m.pos.length && (() => {
+        for (let i = 0; i < m.pos.length / 3; i++) if (byPos.has(key(vtx(m, i)))) return true;
+        return false;
+      })()))
+      {
+        // the front of the skin along the lip line (where the lips are drawn)
+        const line: number[] = [];
+        for (let k = -10; k <= 10; k++) {
+          const x = mo.cx + (k / 10) * mo.half;
+          let z = -Infinity;
+          for (let i = 0; i < fm.pos.length / 3; i++) {
+            const q = vtx(fm, i);
+            if (Math.abs(q[0] - x) < 0.0015 && Math.abs(q[1] - mo.lip(x)) < 0.002) z = Math.max(z, q[2]);
+          }
+          line.push(z);
+        }
+        const ok = line.filter(isFinite);
+        const zAt = line.map((z) => (isFinite(z) ? z : ok.length ? Math.min(...ok) : mo.cz));
+        // (the hole found is well behind the skin: the lips are only painted on it, the skin goes on over them; the
+        // inside of the mouth is then drawn over the skin, and the skin stays where it is)
+        const painted = zAt[10] > mo.cz + 0.003;
+        inside = { cx: mo.cx, cy: mo.lip(mo.cx), cz: mo.cz, half: mo.half, drop, front: painted ? zAt : undefined };
+        if (painted) {
+          mouth[face] = undefined;
+          byPos.clear();
+        }
+      }
       meshes.forEach((m, mi) => {
         if (mi === face) return;
         let touches = false;
@@ -1032,7 +1102,7 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
         ballZ: (x: number, y: number) => eye.ball.get(x, y),
       };
     });
-  return { upper, lower, mouth, extra, brows, curtains, info: { eyes: found.length, gap: found.map((f) => f.eye.gmax), mouthWidth, moved, restClose } };
+  return { upper, lower, mouth, extra, brows, curtains, info: { eyes: found.length, gap: found.map((f) => f.eye.gmax), mouthWidth, moved, restClose, inside } };
 }
 
 // ---------- three.js glue ----------
@@ -1059,6 +1129,10 @@ export class SynthFace {
   browsOnTop = 0;
   /** New eyelids (eyes that live inside the face mesh). */
   curtains: EyeCurtain[] = [];
+  /** Eyes sink out of sight once shut (eye pieces in front of the skin, without curtains). */
+  hidesEyes = false;
+  /** A dark inside of the mouth, shown as it opens (mouths with nothing inside), and how tall it gets. */
+  inside?: { mesh: THREE.Mesh; width: number; drop: number };
 
   private constructor(slots: SynthFace["slots"], hasEyes: boolean, hasMouth: boolean, extraChannels: string[]) {
     this.slots = slots;
@@ -1184,10 +1258,41 @@ export class SynthFace {
     });
     const face = new SynthFace(slots, res.info.eyes > 0, res.info.mouthWidth !== undefined, Object.keys(res.extra));
     face.restClose = res.info.restClose ?? 0;
+    const ins = res.info.inside;
+    if (ins) {
+      // a lens: almost straight along the upper lip, round below; 1 wide each way and 1 deep
+      const shape = new THREE.Shape();
+      shape.moveTo(-1, 0);
+      shape.quadraticCurveTo(0, 0.12, 1, 0);
+      shape.bezierCurveTo(0.8, -0.9, -0.8, -0.9, -1, 0);
+      const geo = new THREE.ShapeGeometry(shape, 12);
+      // painted lips: drawn just over the skin, bent along it from corner to corner
+      const zc = ins.front ? ins.front[10] + 0.0004 : ins.cz - 0.0006;
+      if (ins.front) {
+        const f = ins.front;
+        const pa = geo.attributes.position;
+        for (let i = 0; i < pa.count; i++) {
+          const u = Math.max(-1, Math.min(1, pa.getX(i) * 0.75)) * 10 + 10; // (the lens is 3/4 of the mouth wide)
+          const k = Math.min(19, Math.floor(u));
+          pa.setZ(i, (f[k] + (f[k + 1] - f[k]) * (u - k) + 0.0004 - zc) * front);
+        }
+      }
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x3a1418, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }));
+      mesh.name = "mouth (inside)";
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      // (else just behind the front of the lips, in the gap they open), lined up with the world as in the rest pose
+      head.updateMatrixWorld(true);
+      mesh.position.copy(head.worldToLocal(new THREE.Vector3(ins.cx, ins.cy - 0.0003, zc * front)));
+      mesh.quaternion.copy(head.getWorldQuaternion(new THREE.Quaternion()).invert());
+      head.add(mesh);
+      face.inside = { mesh, width: ins.half * 0.75, drop: ins.drop };
+    }
     for (const ce of res.curtains) {
       const c = EyeCurtain.build(head, ce, used[ce.face], inputs[ce.face].pos);
       if (c) face.curtains.push(c);
     }
+    face.hidesEyes = face.curtains.length === 0 && EYE_HIDE in res.extra;
     // The model's own eyebrows, when they are meshes of their own: in anime games they are drawn over the fringe
     // (a special pass the converted model lost), so they hide under the hair. Draw them after the hair, on top.
     // They keep their own shape and move with the eyebrow morphs above (up, angry, sad, furrow).
@@ -1283,7 +1388,17 @@ export class SynthFace {
       }
       w = { ...w, ...extraW };
     }
+    else if (this.hidesEyes) {
+      // (old lids over eyes in front of the skin: those sink away at the end of the closing)
+      w = { ...w, [EYE_HIDE]: smooth((upper / 0.9 - 0.78) / 0.14) };
+    }
     const open = Math.max(0, w.mouthOpen ?? 0);
+    if (this.inside) {
+      // (a little less deep than the lower lip drops: it stays above it)
+      const { mesh, width, drop } = this.inside;
+      mesh.visible = open > 0.03;
+      mesh.scale.set(width, Math.max(1e-4, open * drop * 0.8), 1);
+    }
     for (const s of this.slots) {
       const inf = s.mesh.morphTargetInfluences;
       if (!inf) continue;
