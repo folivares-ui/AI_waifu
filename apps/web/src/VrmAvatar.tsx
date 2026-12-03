@@ -442,8 +442,12 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           const shift = ([o, r, up]: Lid, dy: number) => o.position.copy(r).addScaledVector(up, dy);
           for (const l of lids.upper) shift(l, -close * h + 0.12 * lidCur.wide * h);
           for (const l of lids.lower) shift(l, raise * h);
+          // (what is left of the eye between the lids; a thin band of it reads as a white stripe, not a shut eye:
+          // below about a third it fades out, and the skin over the eye covers the rest)
+          const gap = 1 - close - raise;
+          const eyeLeft = gap >= 0.35 ? gap : gap <= 0.22 ? 0.01 : Math.max(0.01, ((gap - 0.22) / 0.13) * 0.35);
           for (const l of lids.eyes) {
-            l[0].scale.y = Math.max(0.01, 1 - close - raise) * (1 + 0.08 * lidCur.wide);
+            l[0].scale.y = eyeLeft * (1 + 0.08 * lidCur.wide);
             shift(l, ((raise - close) * h) / 2);
           }
           for (const sh of lids.sheets) sh.apply(close, -close * h + 0.12 * lidCur.wide * h, ((raise - close) * h) / 2);
