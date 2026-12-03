@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { createCharacter, deleteCharacter, listCharacters, selectCharacter, type CharacterInfo } from "./net";
+import { createCharacter, deleteCharacter, hideCharacter, listCharacters, selectCharacter, type CharacterInfo } from "./net";
 
 /**
  * "Personajes" in the settings: switch between characters (each keeps her own model, voice and memory),
- * create a new one or delete one you created.
+ * create a new one, hide one from the list (and show her again) or delete one you created.
  */
 export function CharacterPicker({ current }: { current: string }) {
   const [list, setList] = useState<CharacterInfo[]>();
@@ -33,6 +33,16 @@ export function CharacterPicker({ current }: { current: string }) {
     }
   };
 
+  const hide = async (c: CharacterInfo, hidden: boolean) => {
+    setError(undefined);
+    try {
+      await hideCharacter(c.id, hidden);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const remove = async (c: CharacterInfo) => {
     if (!confirm(`¿Borrar a ${c.name}? Tambien se borran su modelo, su muestra de voz y su memoria. No se puede deshacer.`)) return;
     try {
@@ -51,13 +61,16 @@ export function CharacterPicker({ current }: { current: string }) {
       </span>
       <div className="char-list" role="radiogroup" aria-label="Personaje">
         {!list && !error && <small>Cargando...</small>}
-        {list?.map((c) => (
+        {list?.filter((c) => !c.hidden).map((c) => (
           <div key={c.id} className={`char${c.active ? " on" : ""}`}>
             <button type="button" role="radio" aria-checked={c.active} disabled={!!busy} onClick={() => void pick(c)}>
               <b>{c.name}</b>
               <small>
                 {busy === c.id ? "Cambiando..." : [c.hasAvatar || c.id === "default" ? "modelo ✓" : "sin modelo", c.hasVoice ? "voz ✓" : "sin voz"].join(" · ")}
               </small>
+            </button>
+            <button type="button" className="char-hide" aria-label={`Ocultar a ${c.name}`} title="Ocultar de la lista (no se borra nada)" onClick={() => void hide(c, true)}>
+              –
             </button>
             {!c.builtIn && (
               <button type="button" className="char-del" aria-label={`Borrar a ${c.name}`} title="Borrar este personaje" onClick={() => void remove(c)}>
@@ -70,6 +83,21 @@ export function CharacterPicker({ current }: { current: string }) {
           + Nuevo personaje
         </button>
       </div>
+      {!!list?.some((c) => c.hidden) && (
+        <details className="char-hidden">
+          <summary>Ocultos ({list.filter((c) => c.hidden).length})</summary>
+          {list
+            .filter((c) => c.hidden)
+            .map((c) => (
+              <div key={c.id}>
+                <span>{c.name}</span>
+                <button type="button" className="btn ghost" onClick={() => void hide(c, false)}>
+                  Mostrar
+                </button>
+              </div>
+            ))}
+        </details>
+      )}
       {error && <small className="err">{error}</small>}
       {creating && (
         <NewCharacterForm

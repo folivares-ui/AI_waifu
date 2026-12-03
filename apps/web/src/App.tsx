@@ -132,6 +132,14 @@ export function App() {
   // Privacy: the browser's own speech recognition sends your audio to Google/Microsoft, and its "online" voices
   // send her sentences there. Online voices are off unless you allow them; in PRIVACY=local mode both are off.
   const browserSttAllowed = sttSupported && !caps.privateMode;
+  // Drawn outlines around her (cel-shading style): on unless you turn them off (remembered in this browser).
+  const [outline, setOutline] = useState(() => {
+    try {
+      return localStorage.getItem("waifu_outline") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [onlineVoices, setOnlineVoices] = useState(() => {
     try {
       return localStorage.getItem("waifu_online_voices") === "1";
@@ -409,7 +417,7 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
       <div className="veil veil-top" aria-hidden="true" />
       <div className="veil veil-bottom" aria-hidden="true" />
 
@@ -591,6 +599,24 @@ export function App() {
                 colorSave.current = setTimeout(() => void savePartColors(c).catch(() => {}), 600);
               }}
             />
+            <label className="row">
+              <span>
+                Contorno de dibujo
+                <small>Lineas finas alrededor del personaje, como en un anime (cel shading).</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={outline}
+                onChange={(e) => {
+                  setOutline(e.target.checked);
+                  try {
+                    localStorage.setItem("waifu_outline", e.target.checked ? "1" : "0");
+                  } catch {
+                    /* private window: only for this session */
+                  }
+                }}
+              />
+            </label>
             <label className="row">
               <span>
                 Uso auriculares

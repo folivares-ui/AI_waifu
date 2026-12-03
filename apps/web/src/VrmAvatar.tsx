@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
-import { addSpringChains, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
+import { addSpringChains, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
 import { solveArmPoses, type ArmSolutions } from "./armIK";
@@ -33,6 +33,8 @@ export interface AvatarProps {
   motion?: MotionStyle;
   /** How her model is drawn (soul "look"). */
   look?: LookStyle;
+  /** Thin drawn outlines around her (cel-shading style). On unless turned off. */
+  outline?: boolean;
 }
 
 /** Floating hearts / sweat drops next to the cursor (rendered by AvatarStage). */
@@ -79,6 +81,9 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
     setToonBrightness(model.current, live.current.look?.brightness ?? 1);
   };
   useEffect(applyLook, [props.look?.brightness, props.partColors]);
+  useEffect(() => {
+    if (model.current) setOutlines(model.current, live.current.outline !== false);
+  }, [props.outline]);
 
   useEffect(() => {
     const el = host.current!;
@@ -256,6 +261,10 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         if (hidden.length || tooned || rig || springs) {
           console.info(`[avatar] converted model: ${tooned} materials made toon, hidden: [${hidden.join(", ")}], face rig: ${rig ? [...rig.channels].join(",") : "none"}, hair springs: ${springs ? springs.joints.size : 0}`);
         }
+        // (last: the face and body measurements above must see only her own meshes)
+        const outlined = setOutlines(v, live.current.outline !== false);
+        setToonBrightness(v, live.current.look?.brightness ?? 1);
+        if (import.meta.env.DEV) console.info(`[avatar] outlines: ${outlined} meshes`);
         vrm = v;
         model.current = v;
         if (import.meta.env.DEV) Object.assign(window, { __vrm: v, __THREE: THREE, __camera: camera, __rig: rig }); // for rig experiments

@@ -10,7 +10,8 @@ import { appendBin, readAcc, restShape, type RigGltf } from "./autorig.js";
  * app gave it) and:
  * - the tail (what the tail bones carry) gets a material of its own in the skin's colour, the rest of that piece
  *   (the trousers) a white one ("Pantalón" and "Cola" in the parts panel, so the user can still recolour them);
- * - the top of her head, skin left bare above the brows where her hair does not reach, is given her hair's
+ * - the top of her head (skin left bare above the brows where her hair does not reach, and a few strands of her
+ *   crown painted like the skin) is given her hair's
  *   material (in her artwork the fringe covers it);
  * - skin, gold and black are set to the colours of the character's official artwork.
  *
@@ -112,13 +113,19 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
         const tri = [idx[k], idx[k + 1], idx[k + 2]];
         (tri.every((i) => q.pos[i][1] > eyeY + 0.05) ? top : rest).push(...tri);
       }
-      if (!top.length || !rest.length || top.length > rest.length) continue;
+      if (!top.length) continue;
+      scalp += top.length / 3;
+      // (a piece wholly up there: strands of her crown, painted with the skin's material)
+      if (!rest.length) {
+        prim.material = hairMat;
+        continue;
+      }
+      if (top.length > rest.length) continue;
       prim.indices = indexAcc(rest);
       (mesh.primitives as Prim[]).push({ ...prim, attributes: { ...prim.attributes }, indices: indexAcc(top), material: hairMat });
-      scalp += top.length / 3;
     }
   }
-  console.log(`[avatar] Android 21: colours of her artwork${split ? ", trousers and tail apart" : ""}${scalp ? `, ${scalp} triangles of bare scalp given her hair` : ""}`);
+  console.log(`[avatar] Android 21: colours of her artwork${split ? ", trousers and tail apart" : ""}${scalp ? `, ${scalp} triangles of bare scalp and crown given her hair` : ""}`);
   return out;
 }
 

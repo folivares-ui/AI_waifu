@@ -100,6 +100,9 @@ export function setToonBrightness(vrm: VRM, k: number) {
   vrm.scene.traverse((o) => {
     const mats = (o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).material as THREE.Material | THREE.Material[]) : [];
     for (const m of Array.isArray(mats) ? mats : [mats]) {
+      // (an outline follows its part's colour)
+      const of = m.userData.outlineOf as MToonMaterial | undefined;
+      if (of) (m as MToonMaterial).outlineColorFactor.copy(inkOf(of, k));
       const base = m.userData.toonBase as { color: THREE.Color; shade: THREE.Color } | undefined;
       if (!base) continue;
       const t = m as MToonMaterial;
@@ -107,6 +110,83 @@ export function setToonBrightness(vrm: VRM, k: number) {
       t.shadeColorFactor.copy(base.shade).multiplyScalar(k);
     }
   });
+}
+
+/** Parts that get no outline: eyes, brows, lashes, mouth (a line around them reads as a stroke across the face). */
+const NO_OUTLINE = /eye|iris|pupil|brow|mayu|lash|mouth|tooth|teeth|tongue|cheek|blush|outline/i;
+/** Line width: a fraction of half the screen's height (about 1.2 px on a 1080 px screen), the same at any zoom. */
+const OUTLINE_WIDTH = 0.0022;
+
+/** The ink of an outline: the part's own colour, much darker (a fixed dark ink over a texture). */
+function inkOf(m: MToonMaterial, k = 1): THREE.Color {
+  const base = m.userData.toonBase as { color?: THREE.Color; textured?: boolean } | undefined;
+  if (base?.textured || m.map) return new THREE.Color(0.02, 0.015, 0.02);
+  // (copies of a material made elsewhere carry a toonBase without real colours)
+  const c = base?.color?.isColor ? base.color : m.color;
+  return c.clone().multiplyScalar(0.07 * k);
+}
+
+/**
+ * Thin drawn outlines, cel-shading style: each toon mesh gets a copy of itself (sharing its geometry, bones and
+ * expressions) that draws only its back faces, pushed out along the normals by a line's width on screen. Made
+ * once, then shown or hidden. Meshes whose own (VRM) materials already draw an outline are left as they are.
+ * Returns how many meshes have an outline.
+ */
+export function setOutlines(vrm: VRM, on: boolean): number {
+  const made = vrm.scene.userData.outlines as THREE.Mesh[] | undefined;
+  if (made) {
+    for (const o of made) o.visible = on;
+    return made.length;
+  }
+  if (!on) return 0;
+  const surfaces: THREE.Mesh[] = [];
+  vrm.scene.traverse((o) => (o as THREE.Mesh).isMesh && surfaces.push(o as THREE.Mesh));
+  const out: THREE.Mesh[] = [];
+  for (const mesh of surfaces) {
+    const mats = [mesh.material].flat() as MToonMaterial[];
+    if (mats.some((m) => (m as MToonMaterial).isOutline)) continue; // (the model's own outline)
+    let any = false;
+    const lines = mats.map((m) => {
+      const t = m as MToonMaterial;
+      const use = t.isMToonMaterial && !t.transparent && t.outlineWidthMode === "none" && !NO_OUTLINE.test(m.name);
+      if (!use) return new THREE.MeshBasicMaterial({ visible: false });
+      any = true;
+      const line = t.clone();
+      line.userData = { outlineOf: t };
+      line.name = `${t.name} (contorno)`;
+      line.isOutline = true;
+      line.side = THREE.BackSide;
+      line.outlineWidthMode = "screenCoordinates";
+      line.outlineWidthFactor = OUTLINE_WIDTH;
+      line.outlineLightingMixFactor = 0;
+      line.outlineColorFactor = inkOf(t);
+      return line;
+    });
+    if (!any) {
+      for (const l of lines) l.dispose();
+      continue;
+    }
+    const material = Array.isArray(mesh.material) ? lines : lines[0];
+    let line: THREE.Mesh;
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      const sk = mesh as THREE.SkinnedMesh;
+      const s = new THREE.SkinnedMesh(sk.geometry, material);
+      s.bindMode = sk.bindMode;
+      s.bind(sk.skeleton, sk.bindMatrix);
+      line = s;
+    } else line = new THREE.Mesh(mesh.geometry, material);
+    // (the same expressions: the same array of weights)
+    line.morphTargetInfluences = mesh.morphTargetInfluences;
+    line.morphTargetDictionary = mesh.morphTargetDictionary;
+    line.frustumCulled = mesh.frustumCulled;
+    line.renderOrder = mesh.renderOrder;
+    line.raycast = () => {}; // (touches and clicks are on her, not on her lines)
+    line.name = `${mesh.name} (contorno)`;
+    mesh.add(line); // (where the mesh is, and hidden with it)
+    out.push(line);
+  }
+  vrm.scene.userData.outlines = out;
+  return out.length;
 }
 
 /**

@@ -11,6 +11,8 @@ export interface CharacterInfo {
   hasAvatar: boolean;
   hasVoice: boolean;
   active: boolean;
+  /** You hid her from the list (her model, voice and memory are kept; she can be shown again). */
+  hidden: boolean;
 }
 
 /** What you fill in when you create a character in the app. */
@@ -115,27 +117,57 @@ export class Characters {
     return join(this.dataDir, "active-character.json");
   }
 
+  private hiddenFile() {
+    return join(this.dataDir, "hidden-characters.json");
+  }
+
+  /** The characters you hid (only from the list: nothing of theirs is deleted). */
+  hiddenIds(): Set<string> {
+    try {
+      const ids = JSON.parse(readFileSync(this.hiddenFile(), "utf8")) as unknown;
+      return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && ID_RE.test(id)) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  /** Hides a character from the list, or shows her again. At least one must stay visible. */
+  setHidden(id: string, hidden: boolean) {
+    if (!this.exists(id)) throw new Error(`Unknown character "${id}"`);
+    const set = this.hiddenIds();
+    if (hidden) {
+      if (!this.ids().some((other) => other !== id && !set.has(other))) throw new Error("Tiene que quedar al menos un personaje visible.");
+      set.add(id);
+    } else set.delete(id);
+    mkdirSync(this.dataDir, { recursive: true });
+    writeFileSync(this.hiddenFile(), JSON.stringify([...set]));
+  }
+
   activeId(): string {
+    const hidden = this.hiddenIds();
     try {
       const id = (JSON.parse(readFileSync(this.activeFile(), "utf8")) as { id?: string }).id;
-      if (id && this.exists(id)) return id;
+      if (id && this.exists(id) && !hidden.has(id)) return id;
     } catch {
       /* not chosen yet */
     }
-    return this.exists(this.initial) ? this.initial : (this.ids()[0] ?? DEFAULT_ID);
+    if (this.exists(this.initial) && !hidden.has(this.initial)) return this.initial;
+    return this.ids().find((id) => !hidden.has(id)) ?? (this.exists(this.initial) ? this.initial : (this.ids()[0] ?? DEFAULT_ID));
   }
 
   setActive(id: string) {
     if (!this.exists(id)) throw new Error(`Unknown character "${id}"`);
+    if (this.hiddenIds().has(id)) throw new Error("Ese personaje esta oculto: muestralo primero.");
     mkdirSync(this.dataDir, { recursive: true });
     writeFileSync(this.activeFile(), JSON.stringify({ id }));
   }
 
   list(): CharacterInfo[] {
     const active = this.activeId();
+    const hidden = this.hiddenIds();
     return this.ids().map((id) => {
       const p = this.paths(id);
-      return { id, name: this.load(id).name, builtIn: this.file(id)!.builtIn, hasAvatar: existsSync(p.avatar), hasVoice: !!this.voiceSample(id), active: id === active };
+      return { id, name: this.load(id).name, builtIn: this.file(id)!.builtIn, hasAvatar: existsSync(p.avatar), hasVoice: !!this.voiceSample(id), active: id === active, hidden: hidden.has(id) };
     });
   }
 
@@ -172,5 +204,6 @@ export class Characters {
     rmSync(f.path);
     rmSync(join(this.dataDir, "characters", id), { recursive: true, force: true });
     if (this.activeId() === id) rmSync(this.activeFile(), { force: true });
+    if (this.hiddenIds().has(id)) this.setHidden(id, false);
   }
 }

@@ -45,6 +45,8 @@ export interface CharacterInfo {
   hasAvatar: boolean;
   hasVoice: boolean;
   active: boolean;
+  /** Hidden from the list (her files are kept). */
+  hidden?: boolean;
 }
 
 export interface NewCharacter {
@@ -74,6 +76,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const listCharacters = () => api<CharacterInfo[]>("/characters");
 export const selectCharacter = (id: string) => api<{ id: string; name: string }>("/characters/active", { method: "POST", body: JSON.stringify({ id }) });
 export const createCharacter = (c: NewCharacter) => api<{ id: string }>("/characters", { method: "POST", body: JSON.stringify(c) });
+export const hideCharacter = (id: string, hidden: boolean) => api<{ id: string; hidden: boolean }>(`/characters/${encodeURIComponent(id)}/hidden`, { method: "POST", body: JSON.stringify({ hidden }) });
 export const deleteCharacter = (id: string) => api<{ removed: string }>(`/characters/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 export interface GrowthView {

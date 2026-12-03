@@ -87,6 +87,21 @@ describe("characters", () => {
     expect(slugify("¡Rice Shower!")).toBe("rice-shower");
   });
 
+  it("hides a character from the list and shows her again, keeping her files", () => {
+    const { c } = setup();
+    const id = c.create({ name: "Harley", persona: "Una chica alegre e impredecible que siempre bromea." });
+    c.setActive(id);
+    c.setHidden(id, true);
+    expect(c.list().find((x) => x.id === id)).toMatchObject({ hidden: true, active: false });
+    expect(c.activeId()).toBe(DEFAULT_ID); // (hiding the one you had moves you to another)
+    expect(c.exists(id)).toBe(true);
+    expect(() => c.setActive(id)).toThrow(/oculto/);
+    c.setHidden(id, false);
+    expect(c.list().find((x) => x.id === id)?.hidden).toBe(false);
+    for (const x of c.list().filter((x) => x.id !== DEFAULT_ID)) c.setHidden(x.id, true);
+    expect(() => c.setHidden(DEFAULT_ID, true)).toThrow(/al menos un personaje/);
+  });
+
   it("switching character restarts the conversation in the open window with the new name", async () => {
     const { c, base } = setup();
     const out: ServerMessage[] = [];

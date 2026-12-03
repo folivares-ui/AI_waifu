@@ -259,6 +259,19 @@ const handler = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
     }
   }
+  // Hide a character from the list, or show her again (nothing of hers is deleted).
+  if (path.startsWith("/characters/") && path.endsWith("/hidden") && req.method === "POST") {
+    try {
+      const id = decodeURIComponent(path.slice("/characters/".length, -"/hidden".length));
+      const { hidden } = JSON.parse((await readBody(req, 4096)).toString("utf8")) as { hidden?: unknown };
+      characters.setHidden(id, hidden === true);
+      if (active.id === id && hidden === true) switchCharacter(characters.activeId());
+      console.log(`[characters] "${id}" ${hidden === true ? "hidden" : "shown"}`);
+      return json(res, 200, { id, hidden: hidden === true });
+    } catch (err) {
+      return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
   if (path.startsWith("/characters/") && req.method === "DELETE") {
     try {
       const id = decodeURIComponent(path.slice("/characters/".length));

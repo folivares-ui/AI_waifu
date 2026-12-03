@@ -245,6 +245,11 @@ body.capture .vrm { width: 1024px; height: 1024px; }
 .char.on > button[role="radio"] { border-color: transparent; background: linear-gradient(135deg, rgba(111, 123, 255, .45), rgba(226, 69, 124, .35)); box-shadow: 0 0 0 2px var(--accent); }
 .char-del { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: #2a2450; color: var(--muted); font-size: .7rem; cursor: pointer; }
 .char-del:hover { color: #fff; background: var(--rose); }
+.char-hide { position: absolute; top: -7px; left: -7px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: #2a2450; color: var(--muted); font-size: .8rem; line-height: 1; cursor: pointer; }
+.char-hide:hover { color: #fff; background: #4a4280; }
+.char-hidden { margin-top: 8px; }
+.char-hidden summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+.char-hidden > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .row .err, .new-char .err { color: #ff9db8; }
 .new-char { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 14px; border-radius: 16px; background: rgba(255, 255, 255, .05); border: 1px solid var(--line); }
 .new-char h3 { margin: 0; font-size: 1rem; }
