@@ -21,32 +21,127 @@ export function toonify(vrm: VRM): number {
       if (!std.isMeshStandardMaterial) return m;
       let out = cache.get(m);
       if (!out) {
-        const flat = FLAT_SHADED.test(m.name);
-        const factor = flat ? new THREE.Color(1, 1, 1) : new THREE.Color(0.8, 0.74, 0.84);
+        // (how the model asks this part to be drawn, if it says: see LOOKS)
+        const look = LOOKS[String(m.userData.look ?? "")];
+        const flat = FLAT_SHADED.test(m.name) || look?.flat;
+        const factor = look?.shade ? new THREE.Color(...look.shade) : flat ? new THREE.Color(1, 1, 1) : new THREE.Color(0.8, 0.74, 0.84);
+        const map = std.map ?? (look?.iris && irisUv(mesh) ? irisTexture() : null);
         const toon = new MToonMaterial({
-          ...(std.map ? { map: std.map, shadeMultiplyTexture: std.map } : {}), // shadows = the texture itself, tinted
+          ...(map ? { map, shadeMultiplyTexture: map } : {}), // shadows = the texture itself, tinted
           color: std.color,
           // (without a texture the shade is that colour alone: her own colour, darker, not the same grey for all)
-          shadeColorFactor: std.map ? factor : shadeOf(std.color, factor),
-          shadingToonyFactor: 0.9,
-          shadingShiftFactor: flat ? 0 : -0.05,
+          shadeColorFactor: map ? factor : shadeOf(std.color, factor),
+          shadingToonyFactor: look?.toony ?? 0.9,
+          shadingShiftFactor: look?.shift ?? (flat ? 0 : -0.05),
           giEqualizationFactor: 0.9,
+          ...(look?.rim ? { parametricRimColorFactor: new THREE.Color(...look.rim), parametricRimFresnelPowerFactor: look.rimPower ?? 3, parametricRimLiftFactor: look.rimLift ?? 0, rimLightingMixFactor: 0.6 } : {}),
           transparent: std.transparent,
           alphaTest: std.alphaTest,
           side: std.side,
         });
         toon.name = m.name;
-        toon.userData.toonBase = { color: toon.color.clone(), shade: toon.shadeColorFactor.clone(), factor, textured: !!std.map, original: toon.color.clone() };
+        toon.userData.toonBase = { color: toon.color.clone(), shade: toon.shadeColorFactor.clone(), factor, textured: !!map, original: toon.color.clone() };
         out = toon;
         cache.set(m, out);
         converted++;
       }
+      // (every eye with that material gets its texture coordinates, not only the first)
+      else if (LOOKS[String(m.userData.look ?? "")]?.iris) irisUv(mesh);
       return out;
     };
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map(convert) : convert(mesh.material);
   });
   for (const old of cache.keys()) old.dispose();
   return converted;
+}
+
+/**
+ * How a part asks to be drawn (the material's extras.look, set by the server for models it knows): its shadow
+ * (a factor of its colour), a light at its edges (rim), how sharp the shadow is. Parts that say nothing keep the
+ * default look.
+ */
+interface Look {
+  shade?: [number, number, number];
+  rim?: [number, number, number];
+  rimPower?: number;
+  rimLift?: number;
+  toony?: number;
+  shift?: number;
+  flat?: boolean;
+  iris?: boolean;
+}
+const LOOKS: Record<string, Look> = {
+  // gold: deep bronze shadows and a bright edge, like polished metal
+  metal: { shade: [0.55, 0.42, 0.3], rim: [1, 0.86, 0.55], rimPower: 2.5, rimLift: 0.05, toony: 0.95, shift: 0 },
+  // white hair: lavender-grey shadows, drawn sharp
+  hair: { shade: [0.7, 0.68, 0.86], toony: 0.95, shift: -0.12 },
+  // cloth: soft lavender shadows; on black, a faint sheen shows its shape
+  cloth: { shade: [0.74, 0.72, 0.88], rim: [0.16, 0.16, 0.22], rimPower: 4, toony: 0.85 },
+  leather: { rim: [0.3, 0.3, 0.36], rimPower: 3, toony: 0.95 },
+  nails: { rim: [0.35, 0.35, 0.4], rimPower: 3 },
+  // eyes: drawn on (pupil, darker rim, the lid's shadow, a highlight), no shading
+  iris: { flat: true, iris: true },
+};
+
+/**
+ * Texture coordinates for an eye that has only a flat colour: the eye as seen from the front (rest pose), so a
+ * drawn iris (irisTexture) lies on it. False if it has no size.
+ */
+function irisUv(mesh: THREE.Mesh): boolean {
+  const g = mesh.geometry;
+  const pos = g.getAttribute("position");
+  if (!pos) return false;
+  mesh.updateWorldMatrix(true, false);
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i < pos.count; i++) {
+    const v = new THREE.Vector3().fromBufferAttribute(pos, i);
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) (mesh as THREE.SkinnedMesh).applyBoneTransform(i, v);
+    pts.push(v.applyMatrix4(mesh.matrixWorld));
+  }
+  const box = new THREE.Box3().setFromPoints(pts);
+  const w = box.max.x - box.min.x, h = box.max.y - box.min.y;
+  if (!(w > 1e-5 && h > 1e-5)) return false;
+  // (texture coordinates: the eye as seen from the front)
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(pts.flatMap((p) => [(p.x - box.min.x) / w, (p.y - box.min.y) / h]), 2));
+  return true;
+}
+
+/**
+ * A drawn iris: lighter in the middle, a darker ring, the pupil, the shadow of the upper lid and a highlight (in
+ * grey: the part's colour tints it).
+ */
+function irisTexture(): THREE.Texture | null {
+  if (typeof document === "undefined") return null;
+  const N = 128;
+  const c = document.createElement("canvas");
+  c.width = c.height = N;
+  const x = c.getContext("2d");
+  if (!x) return null;
+  const grey = (k: number, a = 1) => `rgba(${Math.round(255 * k)},${Math.round(255 * k)},${Math.round(255 * k)},${a})`;
+  const r = N / 2;
+  const iris = x.createRadialGradient(r, r * 1.05, 0, r, r, r);
+  iris.addColorStop(0, grey(1));
+  iris.addColorStop(0.55, grey(0.9));
+  iris.addColorStop(0.85, grey(0.6));
+  iris.addColorStop(1, grey(0.35));
+  x.fillStyle = iris;
+  x.fillRect(0, 0, N, N);
+  const lid = x.createLinearGradient(0, 0, 0, N * 0.55); // (the shadow of the upper lid)
+  lid.addColorStop(0, grey(0.1, 0.85));
+  lid.addColorStop(1, grey(0.1, 0));
+  x.fillStyle = lid;
+  x.fillRect(0, 0, N, N);
+  x.fillStyle = grey(0.08);
+  x.beginPath();
+  x.ellipse(r, r * 1.02, r * 0.26, r * 0.3, 0, 0, Math.PI * 2);
+  x.fill();
+  x.fillStyle = grey(1);
+  x.beginPath();
+  x.ellipse(r * 0.68, r * 0.62, r * 0.16, r * 0.14, 0, 0, Math.PI * 2);
+  x.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 /** The shadow colour of an untextured toon material: its colour, darker (the factor). */
@@ -104,7 +199,8 @@ export function setToonBrightness(vrm: VRM, k: number) {
       const of = m.userData.outlineOf as MToonMaterial | undefined;
       if (of) (m as MToonMaterial).outlineColorFactor.copy(inkOf(of, k));
       const base = m.userData.toonBase as { color: THREE.Color; shade: THREE.Color } | undefined;
-      if (!base) continue;
+      // (copies made elsewhere, the eyelid's skin: their toonBase lost its colours in the copy; they keep theirs)
+      if (!base?.color?.isColor || !base.shade?.isColor) continue;
       const t = m as MToonMaterial;
       t.color.copy(base.color).multiplyScalar(k);
       t.shadeColorFactor.copy(base.shade).multiplyScalar(k);
@@ -145,6 +241,10 @@ export function setOutlines(vrm: VRM, on: boolean): number {
   for (const mesh of surfaces) {
     const mats = [mesh.material].flat() as MToonMaterial[];
     if (mats.some((m) => (m as MToonMaterial).isOutline)) continue; // (the model's own outline)
+    // (thinner on small things, bracelets, earrings: there a whole line's width would cover them)
+    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+    const radius = (mesh.geometry.boundingSphere?.radius ?? 1) * mesh.getWorldScale(new THREE.Vector3()).x;
+    const size = THREE.MathUtils.clamp(radius / 0.25, 0.35, 1);
     let any = false;
     const lines = mats.map((m) => {
       const t = m as MToonMaterial;
@@ -157,7 +257,7 @@ export function setOutlines(vrm: VRM, on: boolean): number {
       line.isOutline = true;
       line.side = THREE.BackSide;
       line.outlineWidthMode = "screenCoordinates";
-      line.outlineWidthFactor = OUTLINE_WIDTH;
+      line.outlineWidthFactor = OUTLINE_WIDTH * size;
       line.outlineLightingMixFactor = 0;
       line.outlineColorFactor = inkOf(t);
       return line;

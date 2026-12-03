@@ -13,14 +13,17 @@ import { appendBin, readAcc, restShape, type RigGltf } from "./autorig.js";
  * - the top of her head (skin left bare above the brows where her hair does not reach, and a few strands of her
  *   crown painted like the skin) is given her hair's
  *   material (in her artwork the fringe covers it);
- * - skin, gold and black are set to the colours of the character's official artwork.
+ * - skin, gold and black are set to the colours of the character's official artwork;
+ * - each thing she wears gets a material of its own (named in the parts panel: collar, earrings, bracelets...),
+ *   her nails a black one, and her hair, eyes, gold and clothes a hint of how to draw them (see ARTICLES).
  *
  * Runs after the rig (it needs the tail's weights). Returns the new BIN chunk, or undefined if the model is not
  * this one.
  */
 
 type Prim = { attributes: Record<string, number>; indices?: number; material?: number; mode?: number };
-type Mat = { name?: string; pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: unknown }; extensions?: Record<string, unknown> };
+type Mat = { name?: string; pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: unknown }; extensions?: Record<string, unknown>; extras?: Record<string, unknown> };
+
 
 const A21 = ["24_Body_1_16_16.004", "24_Tongue_1_16_16.003", "5_EyeballLeft_1_16_16", "5_EyeballRight_1_16_16", "5_Outline_2_1_16_16"];
 
@@ -35,6 +38,27 @@ const SKIN = rgb(236, 156, 172);
 const GOLD = rgb(205, 160, 60);
 const BLACK = rgb(22, 22, 24);
 const WHITE = rgb(240, 240, 242);
+
+/**
+ * Each thing she wears, by the nodes of the converted file that carry it (all of their primitives): its own
+ * material, named for the parts panel, in its colour, with how it should look (extras.look, read by the app's
+ * toon materials: "metal" shines at the edges, "cloth" has soft lavender shadows).
+ */
+const ARTICLES: { name: string; nodes: string[]; color: number[]; look?: string }[] = [
+  { name: "Collar", nodes: ["Object_45"], color: GOLD, look: "metal" },
+  { name: "Aretes", nodes: ["Object_53", "Object_55", "Object_93", "Object_95"], color: GOLD, look: "metal" }, // (one stud was green)
+  { name: "Brazaletes", nodes: ["Object_37", "Object_39", "Object_41", "Object_43"], color: GOLD, look: "metal" },
+  { name: "Cinturón", nodes: ["Object_75"], color: GOLD, look: "metal" },
+  { name: "Aros de las botas", nodes: ["Object_33", "Object_35"], color: GOLD, look: "metal" },
+  { name: "Puntas de las botas", nodes: ["Object_71", "Object_73"], color: GOLD, look: "metal" },
+  { name: "Top", nodes: ["Object_77"], color: BLACK, look: "cloth" },
+  { name: "Mangas", nodes: ["Object_79", "Object_81"], color: BLACK, look: "cloth" },
+  { name: "Botas", nodes: ["Object_83"], color: BLACK, look: "leather" },
+  { name: "Iris", nodes: ["Object_63", "Object_65"], color: rgb(110, 170, 215), look: "iris" },
+];
+/** Her hands: the nails are where the file's own texture is dark, a corner of it (u ≥ 0.965, v 0.02–0.065). */
+const HANDS = ["Object_85", "Object_91"];
+const onNail = ([u, v]: number[]) => u - Math.floor(u) >= 0.965 && v - Math.floor(v) >= 0.02 && v - Math.floor(v) <= 0.065;
 
 export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
   const mats = ((json as unknown as { materials?: Mat[] }).materials ??= []);
@@ -125,6 +149,54 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
       (mesh.primitives as Prim[]).push({ ...prim, attributes: { ...prim.attributes }, indices: indexAcc(top), material: hairMat });
     }
   }
+  // Each thing she wears, its own material.
+  const nodeMesh = (name: string) => nodes.find((n) => n.name === name)?.mesh;
+  let articles = 0;
+  for (const art of ARTICLES) {
+    const meshes = art.nodes.map(nodeMesh).filter((m): m is number => m !== undefined);
+    const prims = meshes.flatMap((m) => (json.meshes ?? [])[m].primitives as Prim[]);
+    if (!prims.length || prims[0].material === undefined) continue;
+    const mat: Mat = { ...JSON.parse(JSON.stringify(mats[prims[0].material])), name: art.name, extras: { look: art.look } };
+    delete mat.extensions; // (the converter's specular: the app draws its own shine)
+    color(mat, art.color);
+    mats.push(mat);
+    for (const p of prims) p.material = mats.length - 1;
+    articles++;
+  }
+  // (what is left of the old gold: the studs of her earrings, moved into her head's mesh with its material)
+  const studs = mats.findIndex((m) => m.name === "Aretes");
+  const oldGold = new Set(["Material.001", "Material.002", "Material.003", "Material.014"].map((n) => mats.findIndex((m) => m.name === n)));
+  if (studs >= 0) for (const mesh of json.meshes ?? []) for (const p of mesh.primitives as Prim[]) if (p.material !== undefined && oldGold.has(p.material)) p.material = studs;
+  // Her nails: black.
+  const nails: Mat = { ...JSON.parse(JSON.stringify(mats[skinMat])), name: "Uñas", extras: { look: "nails" } };
+  color(nails, rgb(18, 16, 20));
+  mats.push(nails);
+  const nailMat = mats.length - 1;
+  let nailTris = 0;
+  for (const h of HANDS) {
+    const mi = nodeMesh(h);
+    if (mi === undefined) continue;
+    const mesh = (json.meshes ?? [])[mi];
+    for (const prim of [...(mesh.primitives as Prim[])]) {
+      if (prim.material !== skinMat || prim.indices === undefined || prim.attributes.TEXCOORD_0 === undefined) continue;
+      const uv = readAcc(json, out, prim.attributes.TEXCOORD_0);
+      const idx = readAcc(json, out, prim.indices).map((v) => v[0]);
+      const nail: number[] = [], skin: number[] = [];
+      for (let k = 0; k < idx.length; k += 3) {
+        const tri = [idx[k], idx[k + 1], idx[k + 2]];
+        (tri.filter((i) => onNail(uv[i])).length >= 2 ? nail : skin).push(...tri);
+      }
+      if (!nail.length || !skin.length) continue;
+      prim.indices = indexAcc(skin);
+      (mesh.primitives as Prim[]).push({ ...prim, attributes: { ...prim.attributes }, indices: indexAcc(nail), material: nailMat });
+      nailTris += nail.length / 3;
+    }
+  }
+  // Names for the parts panel, and how her hair, trousers and skin are drawn.
+  if (hairMat >= 0) Object.assign(mats[hairMat], { name: "Pelo", extras: { look: "hair" } });
+  Object.assign(pants, { extras: { look: "cloth" } });
+  mats[skinMat].name = "Piel";
+  console.log(`[avatar] Android 21: ${articles} things she wears with materials of their own, ${nailTris} triangles of nails`);
   console.log(`[avatar] Android 21: colours of her artwork${split ? ", trousers and tail apart" : ""}${scalp ? `, ${scalp} triangles of bare scalp and crown given her hair` : ""}`);
   return out;
 }
