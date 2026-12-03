@@ -34,6 +34,7 @@ export function toonify(vrm: VRM): number {
           shadingToonyFactor: look?.toony ?? 0.9,
           shadingShiftFactor: look?.shift ?? (flat ? 0 : -0.05),
           giEqualizationFactor: 0.9,
+          ...(look?.gold && goldReflections() ? { matcapTexture: goldReflections()!, matcapFactor: new THREE.Color(1, 1, 1) } : {}),
           ...(look?.rim ? { parametricRimColorFactor: new THREE.Color(...look.rim), parametricRimFresnelPowerFactor: look.rimPower ?? 3, parametricRimLiftFactor: look.rimLift ?? 0, rimLightingMixFactor: 0.6 } : {}),
           transparent: std.transparent,
           alphaTest: std.alphaTest,
@@ -69,10 +70,12 @@ interface Look {
   shift?: number;
   flat?: boolean;
   iris?: boolean;
+  /** Reflections of polished gold (added on top, by where the surface faces). */
+  gold?: boolean;
 }
 const LOOKS: Record<string, Look> = {
   // gold: deep bronze shadows and a bright edge, like polished metal
-  metal: { shade: [0.55, 0.42, 0.3], rim: [1, 0.86, 0.55], rimPower: 2.5, rimLift: 0.05, toony: 0.95, shift: 0 },
+  metal: { shade: [0.5, 0.36, 0.22], rim: [0.6, 0.45, 0.2], rimPower: 3, toony: 0.95, shift: 0, gold: true },
   // white hair: lavender-grey shadows, drawn sharp
   hair: { shade: [0.7, 0.68, 0.86], toony: 0.95, shift: -0.12 },
   // cloth: soft lavender shadows; on black, a faint sheen shows its shape
@@ -85,7 +88,7 @@ const LOOKS: Record<string, Look> = {
 
 /**
  * Texture coordinates for an eye that has only a flat colour: the eye as seen from the front (rest pose), so a
- * drawn iris (irisTexture) lies on it. False if it has no size.
+ * drawn iris (irisTexture) lies on the part of it that shows. False if it has no size.
  */
 function irisUv(mesh: THREE.Mesh): boolean {
   const g = mesh.geometry;
@@ -101,8 +104,23 @@ function irisUv(mesh: THREE.Mesh): boolean {
   const box = new THREE.Box3().setFromPoints(pts);
   const w = box.max.x - box.min.x, h = box.max.y - box.min.y;
   if (!(w > 1e-5 && h > 1e-5)) return false;
-  // (texture coordinates: the eye as seen from the front)
-  g.setAttribute("uv", new THREE.Float32BufferAttribute(pts.flatMap((p) => [(p.x - box.min.x) / w, (p.y - box.min.y) / h]), 2));
+  // How much of it shows between the lids (half-closed eyes hide its top): rays from the front.
+  let root: THREE.Object3D = mesh;
+  while (root.parent) root = root.parent;
+  root.traverse((o) => (o as THREE.SkinnedMesh).isSkinnedMesh && ((o as THREE.SkinnedMesh).computeBoundingSphere(), (o as THREE.SkinnedMesh).computeBoundingBox()));
+  const rc = new THREE.Raycaster();
+  let top = -Infinity, bottom = Infinity;
+  for (let i = 0; i <= 10; i++)
+    for (let j = 0; j <= 10; j++) {
+      const at = new THREE.Vector3(box.min.x + (w * i) / 10, box.min.y + (h * j) / 10, box.max.z + 1);
+      rc.set(at, new THREE.Vector3(0, 0, -1));
+      const hit = rc.intersectObject(root, true).find((x) => x.object.visible && (x.object as THREE.Mesh).isMesh);
+      if (hit?.object === mesh) (top = Math.max(top, hit.point.y)), (bottom = Math.min(bottom, hit.point.y));
+    }
+  // The drawing (as wide as the eye) is centred on it, or lower when the lids cover its middle, so the pupil shows.
+  const c = box.getCenter(new THREE.Vector3());
+  const cy = top > bottom ? Math.min(c.y, top - 0.45 * (top - bottom)) : c.y;
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(pts.flatMap((p) => [(p.x - c.x) / w + 0.5, (p.y - cy) / w + 0.5]), 2));
   return true;
 }
 
@@ -142,6 +160,51 @@ function irisTexture(): THREE.Texture | null {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+/**
+ * What polished gold reflects, by the direction its surface faces (a "matcap", added to its colour): a bright
+ * highlight from above left with a hot spot, warm light from the sky, a dark band at the horizon, a reflection
+ * from the floor and a bright edge. Black adds nothing. Made once.
+ */
+let goldMap: THREE.Texture | null | undefined;
+function goldReflections(): THREE.Texture | null {
+  if (goldMap !== undefined) return goldMap;
+  if (typeof document === "undefined") return (goldMap = null);
+  const N = 128;
+  const c = document.createElement("canvas");
+  c.width = c.height = N;
+  const x = c.getContext("2d");
+  if (!x) return (goldMap = null);
+  const blob = (cx: number, cy: number, r: number, rgb: string, a: number) => {
+    const g = x.createRadialGradient(cx * N, cy * N, 0, cx * N, cy * N, r * N);
+    g.addColorStop(0, `rgba(${rgb},${a})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = g;
+    x.fillRect(0, 0, N, N);
+  };
+  x.fillStyle = "#000";
+  x.fillRect(0, 0, N, N);
+  const sky = x.createLinearGradient(0, 0, 0, N); // (warm sky above, nothing at the horizon, a little floor below)
+  sky.addColorStop(0, "rgba(150,110,40,1)");
+  sky.addColorStop(0.42, "rgba(40,25,5,1)");
+  sky.addColorStop(0.55, "rgba(0,0,0,1)");
+  sky.addColorStop(0.8, "rgba(70,45,10,1)");
+  sky.addColorStop(1, "rgba(110,75,20,1)");
+  x.fillStyle = sky;
+  x.fillRect(0, 0, N, N);
+  blob(0.36, 0.3, 0.32, "255,220,130", 0.9);
+  blob(0.33, 0.26, 0.09, "255,250,225", 1);
+  blob(0.7, 0.72, 0.18, "200,140,50", 0.5);
+  const edge = x.createRadialGradient(N / 2, N / 2, N * 0.38, N / 2, N / 2, N * 0.5); // (light along its edges)
+  edge.addColorStop(0, "rgba(255,200,90,0)");
+  edge.addColorStop(1, "rgba(255,200,90,0.7)");
+  x.fillStyle = edge;
+  x.fillRect(0, 0, N, N);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.flipY = false; // (the top of the picture is what faces up)
+  return (goldMap = t);
 }
 
 /** The shadow colour of an untextured toon material: its colour, darker (the factor). */
@@ -403,6 +466,30 @@ function curlStraightTail(vrm: VRM, root: THREE.Object3D): void {
     o.quaternion.premultiply(local);
   });
   vrm.scene.updateMatrixWorld(true);
+}
+
+/**
+ * A tail stroked with the cursor swishes: while `amount` (0..1) lasts, its spring joints are pulled to one side
+ * and the other a few times a second, harder at the tip; with 0 they get their own settings back.
+ */
+const tailBase = new WeakMap<VRMSpringBoneJoint, { dir: THREE.Vector3; power: number }>();
+export function tailFlick(mgr: VRMSpringBoneManager | undefined, amount: number, t: number, side: number) {
+  if (!mgr) return;
+  let k = 0;
+  for (const j of mgr.joints) {
+    if (!/tail/i.test(j.bone.name)) continue;
+    let base = tailBase.get(j);
+    if (!base) tailBase.set(j, (base = { dir: j.settings.gravityDir.clone(), power: j.settings.gravityPower }));
+    if (amount <= 0) {
+      j.settings.gravityDir.copy(base.dir);
+      j.settings.gravityPower = base.power;
+      continue;
+    }
+    k++;
+    const swing = Math.sin(t * 9 - k * 0.5) * (side || 1);
+    j.settings.gravityDir.set(swing, 0.35, 0.25).normalize();
+    j.settings.gravityPower = base.power + 1.6 * amount * Math.min(1, 0.4 + 0.1 * k);
+  }
 }
 
 export function addSpringChains(vrm: VRM, hairDamping = 0): VRMSpringBoneManager | undefined {

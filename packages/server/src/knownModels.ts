@@ -120,7 +120,8 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
       split++;
     }
   });
-  // The bare top of the head: skin triangles of the head mesh wholly above the brows (a little above the eyes).
+  // The bare top of the head and the locks beside her face: skin triangles of the head mesh above the brows (a
+  // little above the eyes) or beside her face.
   const hairMat = mats.findIndex((m) => m.name === "Material.015");
   const eyeNode = nodes.findIndex((n) => n.name === "rig_leftEye");
   let scalp = 0;
@@ -135,7 +136,11 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
       const top: number[] = [], rest: number[] = [];
       for (let k = 0; k < idx.length; k += 3) {
         const tri = [idx[k], idx[k + 1], idx[k + 2]];
-        (tri.every((i) => q.pos[i][1] > eyeY + 0.05) ? top : rest).push(...tri);
+        // (above the brows: her forehead, under her fringe in the artwork; and beside her face, the curled locks
+        // that frame it, which the file paints like the skin; not her shoulders, lower down)
+        const c = [0, 1, 2].map((k) => (q.pos[tri[0]][k] + q.pos[tri[1]][k] + q.pos[tri[2]][k]) / 3);
+        const hair = tri.every((i) => q.pos[i][1] > eyeY + 0.03) || (Math.abs(c[0]) > 0.13 && c[1] > eyeY - 0.12);
+        (hair ? top : rest).push(...tri);
       }
       if (!top.length) continue;
       scalp += top.length / 3;
@@ -154,7 +159,10 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
   let articles = 0;
   for (const art of ARTICLES) {
     const meshes = art.nodes.map(nodeMesh).filter((m): m is number => m !== undefined);
-    const prims = meshes.flatMap((m) => (json.meshes ?? [])[m].primitives as Prim[]);
+    // (not the inked copy of the piece the converter added beside it, drawn by the game as its outline: the app
+    // hides it by its material)
+    const ink = (p: Prim) => p.material !== undefined && /outline/i.test(mats[p.material]?.name ?? "");
+    const prims = meshes.flatMap((m) => (json.meshes ?? [])[m].primitives as Prim[]).filter((p) => !ink(p));
     if (!prims.length || prims[0].material === undefined) continue;
     const mat: Mat = { ...JSON.parse(JSON.stringify(mats[prims[0].material])), name: art.name, extras: { look: art.look } };
     delete mat.extensions; // (the converter's specular: the app draws its own shine)
@@ -196,6 +204,7 @@ export function knownModelLook(json: RigGltf, bin: Buffer): Buffer | undefined {
   if (hairMat >= 0) Object.assign(mats[hairMat], { name: "Pelo", extras: { look: "hair" } });
   Object.assign(pants, { extras: { look: "cloth" } });
   mats[skinMat].name = "Piel";
+  if (eyeNode >= 0) console.log(`[avatar] Android 21: eyes at ${worldY(json, eyeNode).toFixed(3)}`);
   console.log(`[avatar] Android 21: ${articles} things she wears with materials of their own, ${nailTris} triangles of nails`);
   console.log(`[avatar] Android 21: colours of her artwork${split ? ", trousers and tail apart" : ""}${scalp ? `, ${scalp} triangles of bare scalp and crown given her hair` : ""}`);
   return out;

@@ -78,11 +78,15 @@ function findNode(vrm: VRM, re: RegExp): THREE.Object3D | undefined {
  */
 export class TouchMap {
   private ears: THREE.Object3D[];
-  private tail?: THREE.Object3D;
+  private tail: THREE.Object3D[];
 
   constructor(private vrm: VRM) {
     this.ears = [findNode(vrm, /^Ear_02_L/), findNode(vrm, /^Ear_02_R/)].filter((n): n is THREE.Object3D => !!n);
-    this.tail = findNode(vrm, /Tail0_B_02|Tail.*_02|^Tail/i);
+    // A tail the app's rig added ("rig_tail_<k>"): every joint, it is long and lies around her; else the model's own.
+    const rigTail: THREE.Object3D[] = [];
+    vrm.scene.traverse((o) => /^rig_tail_\d+$/.test(o.name) && rigTail.push(o));
+    const own = findNode(vrm, /Tail0_B_02|Tail.*_02|^Tail/i);
+    this.tail = rigTail.length ? rigTail : own ? [own] : [];
   }
 
   points(): TouchPoint[] {
@@ -119,7 +123,18 @@ export class TouchMap {
       add("legs", pos(`${s}UpperLeg`), v3(0, -0.18, 0.03));
       add("legs", pos(`${s}LowerLeg`));
     }
-    if (this.tail) pts.push({ region: "tail", world: this.tail.getWorldPosition(new THREE.Vector3()), back: true });
+    // (the parts of the tail behind her are hidden by her body: those only count away from it)
+    const hips = pos("hips");
+    const joints = this.tail.map((t) => t.getWorldPosition(new THREE.Vector3()));
+    // (a long tail: points between its joints too, and past the last one to its tip)
+    const n = joints.length;
+    if (n >= 2) joints.push(joints[n - 1].clone().lerp(joints[n - 2], -0.8));
+    const along: THREE.Vector3[] = [];
+    joints.forEach((w, i) => {
+      along.push(w);
+      if (i + 1 < joints.length) for (const f of [1 / 3, 2 / 3]) along.push(w.clone().lerp(joints[i + 1], f));
+    });
+    for (const w of along) pts.push({ region: "tail", world: w, back: !hips || w.z < hips.z - 0.05 });
     return pts;
   }
 

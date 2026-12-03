@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
-import { addSpringChains, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
+import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
 import { solveArmPoses, type ArmSolutions } from "./armIK";
@@ -559,6 +559,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       const guardOff = import.meta.env.DEV && (window as unknown as { __guardOff?: boolean }).__guardOff;
       const fixes = torso && !guardOff ? torso.apply(dt, { left: armK, right: -armK }) : 0;
       if (import.meta.env.DEV) Object.assign(window, { __guardFixes: fixes, __armMinDepth: torso?.minDepth() });
+      // (her tail, stroked, swishes)
+      tailFlick(springs, reaction?.region === "tail" ? env : 0, t, reaction?.side ?? 1);
       springs?.update(dt);
       renderer.render(scene, camera);
 

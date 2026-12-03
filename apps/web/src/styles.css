@@ -192,6 +192,9 @@ body.capture .vrm { width: 1024px; height: 1024px; }
 .topbar, .bottom { pointer-events: none; }
 .topbar > *, .bottom > *, .log > * { pointer-events: auto; }
 .log { pointer-events: none; }
+/* (the empty space around the buttons lets the cursor through to her: her tail lies down there) */
+.bottom > .dock, .controls { pointer-events: none; }
+.controls > *, .composer { pointer-events: auto; }
 
 /* Camera preview bubble (only while the user has the camera on) */
 .cam-bubble { position: fixed; z-index: 4; right: 14px; top: 78px; width: 132px; height: 99px; border-radius: 18px; overflow: hidden; border: 2px solid var(--rose); box-shadow: 0 6px 24px rgba(0,0,0,.45); background: #000; }
