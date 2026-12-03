@@ -236,6 +236,8 @@ interface Eye {
    * stretch over it, so the lids are new pieces of skin instead (see EyeCurtain) and the face is left as it is.
    */
   curtain?: boolean;
+  /** Curtains in front of an eye of its own drawn over the skin (it sinks once shut): see CurtainEye.overEye. */
+  overEye?: boolean;
   /** The hole of the face skin around the eye (its outline). */
   hole?: V3[];
   /** Depth of the back-most point of the upper lashes (the new lids must stay behind them). */
@@ -301,6 +303,9 @@ export interface CurtainEye {
   rimTop: number[];
   rimBottom: number[];
   lashBack?: number;
+  /** The eye is a mesh of its own in front of the skin, and the opening behind it is painted (often white): the
+   * lids come down where the eye's surface was, in front of all of it. */
+  overEye?: boolean;
 }
 
 function openingAt(e: Eye, x: number): { top: number; bottom: number; gap: number } | undefined {
@@ -929,6 +934,9 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
       }
       if (head >= 3 && head >= 0.9 * n && inEye >= 0.9 * head) for (let i = 0; i < n; i++) sink(mi, i);
     });
+    // (with the eye sunk, what is behind it shows: often the white of the eye painted on the skin. The skin is
+    // drawn over the whole opening when shut, as for eyes in the skin)
+    if (hide.some(Boolean)) for (const f of found) f.eye.curtain = f.eye.overEye = true;
   }
   const extra: Record<string, (Float32Array | undefined)[]> = {};
   if (hide.some(Boolean)) extra[EYE_HIDE] = hide;
@@ -949,7 +957,22 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
   let inside: MouthInside | undefined;
   const corners = mouthCorners ?? (eyes.length === 2 ? guessMouthCorners(meshes[found[0].face], eyes as [V3, V3]) : undefined);
   if (corners) {
-    const mo = findMouth(meshes, found[0].face, corners);
+    let mo = findMouth(meshes, found[0].face, corners);
+    // A mouth has a chin under it: skin in front, below the slit. An opening with the neck right under it is the
+    // seam along the jaw's lower edge, not a mouth (opening it would split the chin).
+    if (mo) {
+      const fm0 = meshes[found[0].face];
+      const w0 = mo.half * 2;
+      let chin = 0;
+      for (let i = 0; i < fm0.pos.length / 3; i++) {
+        const q = vtx(fm0, i);
+        if (Math.abs(q[0] - mo.cx) < mo.half && q[1] < mo.cy - 0.2 * w0 && q[1] > mo.cy - 0.7 * w0 && q[2] > mo.cz - 0.25 * w0) chin++;
+      }
+      if (chin < 3) {
+        if (import.meta.env?.DEV) console.info(`[avatar] mouth slit at y ${mo.cy.toFixed(3)} has no chin under it: not a mouth`);
+        mo = undefined;
+      }
+    }
     if (mo) {
       mouthWidth = mo.half * 2;
       const drop = Math.min(0.012, 0.3 * mouthWidth); // ~9 mm on a 3 cm wide mouth
@@ -1069,7 +1092,21 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
         const ht = near.length ? Math.max(...near.map((q) => q[1])) : undefined;
         const hb = near.length ? Math.min(...near.map((q) => q[1])) : undefined;
         const t = o ? o.top : ht;
-        const b = o ? (hb !== undefined ? Math.min(o.bottom, Math.max(hb, o.bottom - 0.003)) : o.bottom) : hb;
+        let b = o ? (hb !== undefined ? Math.min(o.bottom, Math.max(hb, o.bottom - 0.003)) : o.bottom) : hb;
+        // (over an eye of its own: down to the eye's lower edge, all of it that showed)
+        if (eye.overEye && b !== undefined) {
+          const b0 = b;
+          let low = Infinity;
+          hide.forEach((a, mi) => {
+            if (!a) return;
+            const m = meshes[mi];
+            for (let i = 0; i < m.pos.length / 3; i++) {
+              if (a[i * 3 + 2] === 0 || Math.abs(m.pos[i * 3] - x) > 0.001 || m.pos[i * 3 + 1] > (t ?? -Infinity)) continue;
+              if (m.pos[i * 3 + 1] > b0 - 0.025) low = Math.min(low, m.pos[i * 3 + 1]);
+            }
+          });
+          if (isFinite(low)) b = Math.min(b, low);
+        }
         if (t === undefined || b === undefined || t - b < 0.0005) continue;
         xs.push(x);
         tops.push(t);
@@ -1096,6 +1133,7 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
         bottom: bottoms,
         meet: xs.map((x, k) => tops[k] - shutShift(eye, x)), // (may pass the eye's lower edge at the corners)
         lashBack: eye.lashBack,
+        overEye: eye.overEye,
         rimTop: xs.map((x, k) => rimZ(hole, x, tops[k], true)),
         rimBottom: xs.map((x, k) => rimZ(hole, x, bottoms[k], false)),
         gmax: eye.gmax,

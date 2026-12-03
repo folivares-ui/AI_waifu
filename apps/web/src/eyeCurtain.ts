@@ -204,7 +204,9 @@ export class EyeCurtain {
         // (and reaches well behind the skin's rim, so no gap opens between the two from the side)
         const start = edge + (fromTop ? 1 : -1) * 0.001; // (further out it would show over the skin, which curves back)
         const rim = (fromTop ? e.rimTop[c] : e.rimBottom[c]) - 0.0006;
-        const to = fromTop ? meet : Math.max(meet, edge); // (the lower lid never goes down)
+        // (over an eye of its own the upper lid alone covers the whole opening, a little past its lower edge: what
+        // is behind the eye is painted, often white)
+        const to = e.overEye ? (fromTop ? e.bottom[c] - 0.003 : edge) : fromTop ? meet : Math.max(meet, edge); // (the lower lid never goes down)
         const end = edge + (to - edge) * amount + (fromTop ? -1 : 1) * 0.0005 * (amount > 0.98 ? 1 : 0);
         for (let r = 0; r < ROWS; r++) {
           const y = start + ((end - start) * r) / (ROWS - 1);
@@ -215,7 +217,7 @@ export class EyeCurtain {
           const b = t * t * (3 - 2 * t);
           // never in front of the skin around it (at the corners the face curves back: a flat lid would stick out)
           const skinBack = Math.min(e.rimTop[c], e.rimBottom[c]) - 0.0006;
-          const z = Math.min(rim, skinBack, rim * (1 - b) + this.front * b);
+          const z = e.overEye ? Math.max(rim, this.front + 0.0004) : Math.min(rim, skinBack, rim * (1 - b) + this.front * b);
           v.set(x, y, z).applyMatrix4(this.toHead);
           p.setXYZ(c * ROWS + r, v.x, v.y, v.z);
         }
