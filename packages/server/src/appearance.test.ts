@@ -11,4 +11,12 @@ describe("validAppearance", () => {
     for (const bad of [null, [], { edits: "x" }, { edits: [{ ...edit, color: "red" }] }, { edits: [{ ...edit, finish: "lava" }] }, { edits: [{ ...edit, tris: [5, 2] }] }, { edits: [{ ...edit, tris: [1] }] }, { edits: [{ ...edit, tris: [0.5, 2] }] }, { edits: [{ ...edit, mesh: "" }] }])
       expect(() => validAppearance(bad)).toThrow();
   });
+  it("keeps a mouth placed by hand, or turned off", () => {
+    const mouth = { at: [0, 0.05, 0.09], width: 0.03 };
+    expect(validAppearance({ edits: [], mouth }).mouth).toEqual(mouth);
+    expect(validAppearance({ edits: [], mouth: "off" }).mouth).toBe("off");
+    expect(validAppearance({ edits: [] })).not.toHaveProperty("mouth");
+    for (const bad of [{ at: [0, 0], width: 0.03 }, { at: [0, 0, "1"], width: 0.03 }, { at: [0, 0, 0], width: -1 }, { at: [0, 0, 1e9], width: 0.03 }, "on"])
+      expect(() => validAppearance({ edits: [], mouth: bad })).toThrow();
+  });
 });

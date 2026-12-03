@@ -17,6 +17,12 @@ export interface Appearance {
   /** Which version of the model these were made on (meshes and triangle counts). */
   sig: string | null;
   edits: AppearanceEdit[];
+  /** The mouth drawn on models with no mouth of their own, placed by hand (head bone space, metres); "off": none. */
+  mouth?: MouthPlace | "off";
+}
+export interface MouthPlace {
+  at: [number, number, number];
+  width: number;
 }
 
 export const MAX_APPEARANCE_BYTES = 4 * 1024 * 1024;
@@ -25,7 +31,7 @@ const MAX_RANGE_NUMBERS = 400_000;
 
 export function validAppearance(body: unknown): Appearance {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("datos no validos");
-  const { sig, edits } = body as { sig?: unknown; edits?: unknown };
+  const { sig, edits, mouth } = body as { sig?: unknown; edits?: unknown; mouth?: unknown };
   if (sig !== null && sig !== undefined && (typeof sig !== "string" || sig.length > 4000)) throw new Error("firma no valida");
   if (!Array.isArray(edits) || edits.length > MAX_EDITS) throw new Error("lista de retoques no valida");
   let numbers = 0;
@@ -44,5 +50,13 @@ export function validAppearance(body: unknown): Appearance {
     }
     return { mesh, tris: tris as number[], color: color.toLowerCase(), finish: finish as Finish };
   });
-  return { sig: typeof sig === "string" ? sig : null, edits: out };
+  return { sig: typeof sig === "string" ? sig : null, edits: out, ...(mouth === undefined || mouth === null ? {} : { mouth: validMouth(mouth) }) };
+}
+
+function validMouth(m: unknown): MouthPlace | "off" {
+  if (m === "off") return "off";
+  const { at, width } = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
+  const num = (x: unknown, lim: number) => typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= lim;
+  if (!Array.isArray(at) || at.length !== 3 || !at.every((x) => num(x, 10)) || !num(width, 1) || (width as number) <= 0) throw new Error("boca no valida");
+  return { at: [at[0], at[1], at[2]], width: width as number };
 }

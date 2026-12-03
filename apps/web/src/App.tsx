@@ -7,6 +7,7 @@ import { CameraIcon, CloseIcon, EyeIcon, GearIcon, MicIcon, RoseIcon, ScreenIcon
 import { startMic, type MicHandle } from "./mic";
 import { getAppearance, getHiddenParts, saveAppearance, savePartColors, savePersonal, saveHiddenParts, transcribe, type SavedAppearance } from "./net";
 import { AppearanceEditor } from "./AppearanceEditor";
+import type { MouthPlace } from "./drawnMouth";
 import { toRanges, type AppearanceEdit, type Finish, type Selection } from "./appearance";
 import type { EditTool } from "./VrmAvatar";
 import { ClipPlayer } from "./player";
@@ -203,7 +204,7 @@ export function App() {
     setSelection(new Map());
     setEditHistory([]);
     getAppearance()
-      .then((a) => setAppearance({ sig: a.sig ?? null, edits: Array.isArray(a.edits) ? a.edits : [] }))
+      .then((a) => setAppearance({ sig: a.sig ?? null, edits: Array.isArray(a.edits) ? a.edits : [], mouth: a.mouth }))
       .catch(() => {});
   }, [soul.name]);
   // (touch-ups made on another version of the model would land on the wrong triangles: not applied)
@@ -211,11 +212,16 @@ export function App() {
   const shownEdits = useMemo(() => (appearanceStale ? [] : appearance.edits), [appearance, appearanceStale]);
   const changeEdits = (edits: AppearanceEdit[]) => {
     setEditHistory((h) => [...h.slice(-49), appearance.edits]);
-    const next = { sig: modelSig ?? appearance.sig, edits };
+    saveLook({ sig: modelSig ?? appearance.sig, edits, mouth: appearance.mouth });
+  };
+  const saveLook = (next: SavedAppearance) => {
     setAppearance(next);
     clearTimeout(appearanceSave.current);
     appearanceSave.current = setTimeout(() => void saveAppearance(next).catch(() => setMicError("No se pudieron guardar los retoques del modelo.")), 500);
   };
+  // The mouth drawn on models with no mouth of their own: whether she has one, and where it is.
+  const [drawnMouth, setDrawnMouth] = useState<{ needs: boolean; place?: MouthPlace }>({ needs: false });
+  const changeMouth = (mouth: SavedAppearance["mouth"]) => saveLook({ ...appearance, mouth });
   const editSelection = (finish: Finish) => {
     const add: AppearanceEdit[] = [...selection].filter(([, t]) => t.size).map(([mesh, t]) => ({ mesh, tris: toRanges(t), color: finish === "original" ? "#000000" : paint.color, finish }));
     if (!add.length) return;
@@ -463,7 +469,7 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} animeShading={animeShading} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} animeShading={animeShading} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} mouth={appearance.mouth} onMouthPlaced={changeMouth} onDrawnMouth={(needs, place) => setDrawnMouth({ needs, place })} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
           setPaint((p) => ({ color: c.color, finish: c.finish && c.finish !== "original" ? c.finish : p.finish }));
           setEditTool((t) => ({ ...t, tool: "piece" }));
         }} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
@@ -473,6 +479,8 @@ export function App() {
         <AppearanceEditor
           tool={editTool}
           onTool={setEditTool}
+          mouth={drawnMouth.needs ? { place: drawnMouth.place, off: appearance.mouth === "off", byHand: !!appearance.mouth && appearance.mouth !== "off" } : undefined}
+          onMouth={changeMouth}
           selection={selection}
           onClear={() => setSelection(new Map())}
           color={paint.color}
@@ -486,7 +494,7 @@ export function App() {
             const prev = editHistory.at(-1);
             if (!prev) return;
             setEditHistory((h) => h.slice(0, -1));
-            const next = { sig: modelSig ?? appearance.sig, edits: prev };
+            const next = { sig: modelSig ?? appearance.sig, edits: prev, mouth: appearance.mouth };
             setAppearance(next);
             void saveAppearance(next).catch(() => {});
           }}

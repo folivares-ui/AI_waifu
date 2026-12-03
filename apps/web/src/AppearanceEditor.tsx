@@ -1,4 +1,5 @@
 import { FINISH_NAMES, type Finish, type Selection } from "./appearance";
+import type { MouthPlace } from "./drawnMouth";
 import type { EditTool } from "./VrmAvatar";
 
 type Paint = Exclude<Finish, "original">;
@@ -25,9 +26,14 @@ export function AppearanceEditor({
   stale,
   onDiscardStale,
   onClose,
+  mouth,
+  onMouth,
 }: {
   tool: EditTool;
   onTool: (t: EditTool) => void;
+  /** Only for models with no mouth of their own: the mouth drawn over her face. */
+  mouth?: { place?: MouthPlace; off: boolean; byHand: boolean };
+  onMouth: (m: MouthPlace | "off" | undefined) => void;
   selection: Selection;
   onClear: () => void;
   color: string;
@@ -49,6 +55,7 @@ export function AppearanceEditor({
     ["piece", "Pieza", "Un clic elige todo el trozo que tocas (otro clic lo quita)"],
     ["brush", "Pincel", "Arrastra para marcar solo una zona"],
     ["pick", "Cuentagotas", "Un clic toma el color (y el material) de lo que tocas"],
+    ...(mouth ? [["mouth", "Boca", "Su modelo no tiene boca que se mueva: un clic en su cara pone ahi la boca que se abre al hablar"] as [EditTool["tool"], string, string]] : []),
   ];
   return (
     <aside className="appearance-editor" aria-label="Editar apariencia">
@@ -74,6 +81,36 @@ export function AppearanceEditor({
         ))}
       </div>
       <small className="hint">{tools.find(([t]) => t === tool.tool)?.[2]}</small>
+      {tool.tool === "mouth" && mouth && (
+        <>
+          {mouth.place && !mouth.off && (
+            <label className="line">
+              <span>Ancho</span>
+              <input
+                type="range"
+                min={0.5}
+                max={8}
+                step={0.1}
+                value={mouth.place.width * 100}
+                onChange={(e) => onMouth({ at: mouth.place!.at, width: Number(e.target.value) / 100 })}
+              />
+              <span className="num">{(mouth.place.width * 100).toFixed(1)} cm</span>
+            </label>
+          )}
+          {!mouth.place && !mouth.off && <small className="hint">No encontre su cara para ponerla sola: haz clic donde va.</small>}
+          <label className="line">
+            <input type="checkbox" checked={mouth.off} onChange={(e) => onMouth(e.target.checked ? "off" : undefined)} />
+            <span>Sin boca dibujada</span>
+          </label>
+          {mouth.byHand && (
+            <div className="actions">
+              <button type="button" className="btn" onClick={() => onMouth(undefined)} title="Vuelve al sitio que calcula la app">
+                Ponerla sola
+              </button>
+            </div>
+          )}
+        </>
+      )}
       {tool.tool === "brush" && (
         <>
           <label className="line">
