@@ -306,3 +306,31 @@ h1 { overflow: hidden; text-overflow: ellipsis; }
 .part-color input[type="color"] { width: 30px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; }
 .part-color .link { background: none; border: 0; color: var(--accent); font-size: .7rem; cursor: pointer; padding: 0; }
 .part-list .tag { margin-left: auto; padding: 1px 6px; border-radius: 6px; background: rgba(226, 69, 124, .25); color: #ffc0d4; font-size: .68rem; }
+
+/* Editar apariencia: a panel floating beside her, so clicks on her pick pieces */
+.appearance-editor {
+  position: fixed; z-index: 30; top: 76px; right: 12px; width: min(300px, calc(100vw - 24px)); max-height: calc(100dvh - 180px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  background: var(--glass-strong); border: 1px solid var(--line); border-radius: 18px; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  font-size: .9rem;
+}
+.appearance-editor header { display: flex; align-items: center; justify-content: space-between; }
+.appearance-editor h2 { margin: 0; font-size: 1rem; }
+.appearance-editor .seg { display: flex; gap: 4px; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, .06); }
+.appearance-editor .seg button { flex: 1; padding: 7px 6px; border-radius: 999px; font-weight: 700; color: var(--muted); }
+.appearance-editor .seg button.on { background: var(--accent); color: #fff; }
+.appearance-editor .line { display: flex; align-items: center; gap: 8px; }
+.appearance-editor .line > span:first-child { min-width: 62px; font-weight: 700; }
+.appearance-editor .line input[type="range"] { flex: 1; accent-color: var(--accent); }
+.appearance-editor .line .num { min-width: 52px; text-align: right; color: var(--muted); }
+.appearance-editor input[type="color"] { width: 44px; height: 30px; border: none; background: none; padding: 0; cursor: pointer; }
+.appearance-editor select { flex: 1; padding: 6px 8px; border-radius: 10px; background: rgba(255, 255, 255, .08); color: inherit; border: 1px solid var(--line); }
+.appearance-editor select option { background: #16133a; }
+.appearance-editor .chip.on { outline: 2px solid var(--accent); }
+.appearance-editor .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.appearance-editor .btn { padding: 8px 12px; border-radius: 999px; background: rgba(255, 255, 255, .1); font-weight: 700; cursor: pointer; }
+.appearance-editor .btn.primary { background: var(--accent); color: #fff; }
+.appearance-editor .btn:disabled { opacity: .45; cursor: default; }
+.appearance-editor .hint { color: var(--muted); font-size: .78rem; }
+.appearance-editor .warn { margin: 0; padding: 8px 10px; border-radius: 10px; background: rgba(255, 196, 107, .14); border: 1px solid #ffc46b; font-size: .8rem; }
+.appearance-editor .link { background: none; border: none; color: var(--accent-2, #9fd0ff); font-weight: 700; cursor: pointer; padding: 0; text-decoration: underline; }

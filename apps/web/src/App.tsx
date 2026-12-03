@@ -5,7 +5,10 @@ import { AvatarStage } from "./AvatarStage";
 import { GESTURE_EMOJI, GestureCamera } from "./gestures";
 import { CameraIcon, CloseIcon, EyeIcon, GearIcon, MicIcon, RoseIcon, ScreenIcon, SendIcon, StopIcon, VideoIcon, HistoryIcon } from "./icons";
 import { startMic, type MicHandle } from "./mic";
-import { getHiddenParts, savePartColors, savePersonal, saveHiddenParts, transcribe } from "./net";
+import { getAppearance, getHiddenParts, saveAppearance, savePartColors, savePersonal, saveHiddenParts, transcribe, type SavedAppearance } from "./net";
+import { AppearanceEditor } from "./AppearanceEditor";
+import { toRanges, type AppearanceEdit, type Finish, type Selection } from "./appearance";
+import type { EditTool } from "./VrmAvatar";
 import { ClipPlayer } from "./player";
 import { ScreenShare } from "./screen";
 import { storedSpeechLang, useSoul } from "./useSoul";
@@ -177,6 +180,41 @@ export function App() {
       .catch(() => {});
   }, [soul.name]);
   const hiddenParts = useMemo(() => hiddenOrDefault(savedHidden, modelParts), [savedHidden, modelParts]);
+  // Editar apariencia: touch-ups painted on her model, saved per character with the model version they fit.
+  const [appearance, setAppearance] = useState<SavedAppearance>({ sig: null, edits: [] });
+  const [modelSig, setModelSig] = useState<string>();
+  const [editing, setEditing] = useState(false);
+  const [editTool, setEditTool] = useState<EditTool>({ tool: "piece", brush: 0.015, erase: false });
+  const [selection, setSelection] = useState<Selection>(new Map());
+  const [paint, setPaint] = useState<{ color: string; finish: Exclude<Finish, "original"> }>({ color: "#ffffff", finish: "normal" });
+  const [editHistory, setEditHistory] = useState<AppearanceEdit[][]>([]);
+  const appearanceSave = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    setAppearance({ sig: null, edits: [] });
+    setModelSig(undefined);
+    setSelection(new Map());
+    setEditHistory([]);
+    getAppearance()
+      .then((a) => setAppearance({ sig: a.sig ?? null, edits: Array.isArray(a.edits) ? a.edits : [] }))
+      .catch(() => {});
+  }, [soul.name]);
+  // (touch-ups made on another version of the model would land on the wrong triangles: not applied)
+  const appearanceStale = !!(appearance.sig && modelSig && appearance.edits.length && appearance.sig !== modelSig);
+  const shownEdits = useMemo(() => (appearanceStale ? [] : appearance.edits), [appearance, appearanceStale]);
+  const changeEdits = (edits: AppearanceEdit[]) => {
+    setEditHistory((h) => [...h.slice(-49), appearance.edits]);
+    const next = { sig: modelSig ?? appearance.sig, edits };
+    setAppearance(next);
+    clearTimeout(appearanceSave.current);
+    appearanceSave.current = setTimeout(() => void saveAppearance(next).catch(() => setMicError("No se pudieron guardar los retoques del modelo.")), 500);
+  };
+  const editSelection = (finish: Finish) => {
+    const add: AppearanceEdit[] = [...selection].filter(([, t]) => t.size).map(([mesh, t]) => ({ mesh, tris: toRanges(t), color: finish === "original" ? "#000000" : paint.color, finish }));
+    if (!add.length) return;
+    changeEdits([...shownEdits, ...add]);
+    setSelection(new Map());
+  };
+
   // Another character: her dialog box starts empty.
   useEffect(() => {
     updateDialog(() => ({ turn: -1, lines: [] }));
@@ -417,9 +455,47 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
+          setPaint((p) => ({ color: c.color, finish: c.finish && c.finish !== "original" ? c.finish : p.finish }));
+          setEditTool((t) => ({ ...t, tool: "piece" }));
+        }} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
       <div className="veil veil-top" aria-hidden="true" />
       <div className="veil veil-bottom" aria-hidden="true" />
+      {editing && (
+        <AppearanceEditor
+          tool={editTool}
+          onTool={setEditTool}
+          selection={selection}
+          onClear={() => setSelection(new Map())}
+          color={paint.color}
+          onColor={(color) => setPaint((p) => ({ ...p, color }))}
+          finish={paint.finish}
+          onFinish={(finish) => setPaint((p) => ({ ...p, finish }))}
+          onApply={() => editSelection(paint.finish)}
+          onRestore={() => editSelection("original")}
+          canUndo={editHistory.length > 0}
+          onUndo={() => {
+            const prev = editHistory.at(-1);
+            if (!prev) return;
+            setEditHistory((h) => h.slice(0, -1));
+            const next = { sig: modelSig ?? appearance.sig, edits: prev };
+            setAppearance(next);
+            void saveAppearance(next).catch(() => {});
+          }}
+          edits={shownEdits.length}
+          onReset={() => {
+            if (confirm(`¿Quitar todos los retoques de ${soul.name}? Puedes deshacerlo con "Deshacer" mientras el editor siga abierto.`)) changeEdits([]);
+          }}
+          stale={appearanceStale}
+          onDiscardStale={() => {
+            if (confirm("¿Borrar los retoques guardados que no encajan con este modelo?")) changeEdits([]);
+          }}
+          onClose={() => {
+            setEditing(false);
+            setSelection(new Map());
+          }}
+        />
+      )}
 
       <header className="topbar">
         <div className="title">
@@ -599,6 +675,23 @@ export function App() {
                 colorSave.current = setTimeout(() => void savePartColors(c).catch(() => {}), 600);
               }}
             />
+            <div className="row">
+              <span>
+                Editar apariencia
+                <small>Elige piezas del modelo (o pinta una zona con el pincel) y cambia su color y su material: metal brillante, tela, cuero, mate. Incluye cuentagotas. Se guarda para este personaje.</small>
+              </span>
+              <button
+                type="button"
+                className="btn"
+                disabled={!modelSig}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setEditing(true);
+                }}
+              >
+                Editar
+              </button>
+            </div>
             <label className="row">
               <span>
                 Contorno de dibujo

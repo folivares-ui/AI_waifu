@@ -101,10 +101,11 @@ export class Characters {
         memory: this.defaultMemory,
         growth: join(this.dataDir, "growth.json"),
         parts: join(this.dataDir, "avatars", "parts.json"),
+        appearance: join(this.dataDir, "avatars", "appearance.json"),
       };
     }
     const dir = join(this.dataDir, "characters", id);
-    return { avatar: join(dir, "avatar.vrm"), voice: join(dir, "voice-ref.wav"), legacyVoice: undefined as string | undefined, memory: join(dir, "memory.json"), growth: join(dir, "growth.json"), parts: join(dir, "parts.json") };
+    return { avatar: join(dir, "avatar.vrm"), voice: join(dir, "voice-ref.wav"), legacyVoice: undefined as string | undefined, memory: join(dir, "memory.json"), growth: join(dir, "growth.json"), parts: join(dir, "parts.json"), appearance: join(dir, "appearance.json") };
   }
 
   /** The voice sample to use for her VoiceStudio voice (uploaded one, else a clip prepared earlier). */

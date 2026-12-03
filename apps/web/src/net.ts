@@ -92,3 +92,11 @@ export const getHiddenParts = () => api<{ hidden: string[] | null; colors?: Reco
 export const saveHiddenParts = (hidden: string[]) => api<{ hidden: string[] }>("/avatar/parts", { method: "POST", body: JSON.stringify({ hidden }) });
 /** Colours chosen for parts of her model (part name -> "#rrggbb"). */
 export const savePartColors = (colors: Record<string, string>) => api<{ colors: Record<string, string> }>("/avatar/parts", { method: "POST", body: JSON.stringify({ colors }) });
+
+/** Touch-ups painted on the active character's model (Editar apariencia), and the model version they belong to. */
+export interface SavedAppearance {
+  sig: string | null;
+  edits: import("./appearance").AppearanceEdit[];
+}
+export const getAppearance = () => api<SavedAppearance>("/avatar/appearance");
+export const saveAppearance = (a: SavedAppearance) => api<{ saved: boolean }>("/avatar/appearance", { method: "POST", body: JSON.stringify(a) });

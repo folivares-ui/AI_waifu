@@ -5,6 +5,7 @@ import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
 import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
+import { applyAppearance, brushAt, colourAt, indexMeshes, pickAt, pieceOf, showSelection, triangleCentres, type AppearanceEdit, type Finish, type Selection } from "./appearance";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
 import { solveArmPoses, type ArmSolutions } from "./armIK";
 import { TorsoGuard } from "./torsoGuard";
@@ -35,6 +36,24 @@ export interface AvatarProps {
   look?: LookStyle;
   /** Thin drawn outlines around her (cel-shading style). On unless turned off. */
   outline?: boolean;
+  /** Colours and finishes the user painted on pieces of the model (Editar apariencia). */
+  appearance?: AppearanceEdit[];
+  /** Called once the model is loaded, with its signature (which version of the model touch-ups belong to). */
+  onModelSig?: (sig: string) => void;
+  /** Editing her appearance: clicks pick pieces, brush or take a colour instead of petting her. */
+  edit?: EditTool | null;
+  selection?: Selection;
+  onSelection?: (sel: Selection) => void;
+  /** The eyedropper took this colour (and finish, on a repainted piece). */
+  onPick?: (c: { color: string; finish?: Finish }) => void;
+}
+
+export interface EditTool {
+  tool: "piece" | "brush" | "pick";
+  /** Brush radius, in metres. */
+  brush: number;
+  /** Take away from the selection instead of adding. */
+  erase: boolean;
 }
 
 /** Floating hearts / sweat drops next to the cursor (rendered by AvatarStage). */
@@ -84,6 +103,15 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
   useEffect(() => {
     if (model.current) setOutlines(model.current, live.current.outline !== false);
   }, [props.outline]);
+  // Touch-ups (Editar apariencia) and the pieces picked to touch up.
+  useEffect(() => {
+    if (!model.current) return;
+    applyAppearance(model.current, live.current.appearance ?? []);
+    setToonBrightness(model.current, live.current.look?.brightness ?? 1);
+  }, [props.appearance]);
+  useEffect(() => {
+    if (model.current) showSelection(model.current, live.current.selection ?? new Map());
+  }, [props.selection]);
 
   useEffect(() => {
     const el = host.current!;
@@ -146,6 +174,58 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       canvas.style.cursor = "";
     };
     canvas.addEventListener("pointermove", onPointerMove);
+    // Editing her appearance: a click picks a piece (or takes its colour), a drag brushes over an area.
+    const stroke = { down: false, last: 0, centres: new Map<string, { at: Float32Array; t: number }>() };
+    const editAt = (e: PointerEvent) => {
+      const ed = live.current.edit;
+      if (!ed || !vrm) return;
+      const r = canvas.getBoundingClientRect();
+      const hit = pickAt(vrm, camera, new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1));
+      if (!hit) return;
+      if (ed.tool === "pick") return live.current.onPick?.(colourAt(hit));
+      let tris: number[];
+      if (ed.tool === "piece") tris = pieceOf(vrm, hit.mesh, hit.tri);
+      else {
+        // (where her triangles are now; measured again now and then, she moves a little while you brush)
+        const now = performance.now();
+        let c = stroke.centres.get(hit.mesh);
+        if (!c || now - c.t > 300) {
+          const at = triangleCentres(vrm, hit.mesh);
+          if (!at) return;
+          stroke.centres.set(hit.mesh, (c = { at, t: now }));
+        }
+        tris = brushAt(c.at, hit.point, ed.brush);
+      }
+      const sel: Selection = new Map([...(live.current.selection ?? new Map<string, Set<number>>())].map(([k, v]) => [k, new Set(v)] as const));
+      const set = sel.get(hit.mesh) ?? new Set<number>();
+      // (a click on a piece already picked takes it away again)
+      const remove = ed.erase || (ed.tool === "piece" && tris.every((t) => set.has(t)));
+      for (const t of tris) remove ? set.delete(t) : set.add(t);
+      if (set.size) sel.set(hit.mesh, set);
+      else sel.delete(hit.mesh);
+      live.current.selection = sel; // (the next brush step builds on this one before React answers)
+      live.current.onSelection?.(sel);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (!live.current.edit) return;
+      e.preventDefault();
+      stroke.down = true;
+      stroke.centres.clear();
+      canvas.setPointerCapture(e.pointerId);
+      editAt(e);
+    };
+    const onPointerUp = () => (stroke.down = false);
+    const onEditMove = (e: PointerEvent) => {
+      if (!stroke.down || live.current.edit?.tool !== "brush") return;
+      const now = performance.now();
+      if (now - stroke.last < 40) return;
+      stroke.last = now;
+      editAt(e);
+    };
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("pointermove", onEditMove);
     // She waves back when you wave at the camera.
     let waveStart = -10;
     const fingerState = new Map<string, number>();
@@ -191,6 +271,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         applyHidden();
         live.current.onParts?.([...parts.current.keys()]);
         const tooned = toonify(v);
+        // (numbered before anything else adds meshes: touch-ups are saved by these numbers)
+        live.current.onModelSig?.(indexMeshes(v).sig);
         live.current.onPartColors?.(partColors(parts.current));
         setPartColors(parts.current, live.current.partColors ?? {});
         setToonBrightness(v, live.current.look?.brightness ?? 1);
@@ -263,6 +345,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         }
         // (last: the face and body measurements above must see only her own meshes)
         const outlined = setOutlines(v, live.current.outline !== false);
+        applyAppearance(v, live.current.appearance ?? []);
+        showSelection(v, live.current.selection ?? new Map());
         setToonBrightness(v, live.current.look?.brightness ?? 1);
         if (import.meta.env.DEV) console.info(`[avatar] outlines: ${outlined} meshes`);
         vrm = v;
@@ -566,7 +650,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
 
       // Petting: only while the cursor moves over HER (opaque pixel), never on the background.
       strokes.decay(dt);
-      if (touchMap && pointer.inside && !CAPTURE_FACE && pointer.moved > 0) {
+      if (live.current.edit) canvas.style.cursor = pointer.inside ? "crosshair" : "";
+      else if (touchMap && pointer.inside && !CAPTURE_FACE && pointer.moved > 0) {
         const gl = renderer.getContext();
         const px = new Uint8Array(4);
         const dpr = renderer.getPixelRatio();
@@ -623,6 +708,10 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       window.removeEventListener("waifu:avatar-wave", onWave);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("pointermove", onEditMove);
       disposed = true;
       cancelAnimationFrame(raf);
       ro.disconnect();

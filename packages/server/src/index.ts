@@ -23,6 +23,7 @@ import { createSTT } from "./stt/index.js";
 import { createTTS, VoiceStudioTTS } from "./tts/index.js";
 import { closeLaunched, ensureVoiceStudio, findVoiceStudio } from "./tts/launcher.js";
 import { fixVrm } from "./vrmfix.js";
+import { MAX_APPEARANCE_BYTES, validAppearance } from "./appearance.js";
 import { isGlb, isWav, MAX_AVATAR_BYTES, MAX_VOICE_BYTES, removeIfExists, saveAtomic } from "./personal.js";
 
 import { appPath, userPath } from "./paths.js";
@@ -202,7 +203,7 @@ const handler = async (req: IncomingMessage, res: ServerResponse) => {
   cors(req, res);
   const path = new URL(req.url ?? "", "http://x").pathname;
   if (req.method === "OPTIONS") return void res.writeHead(204).end();
-  const isApi = path === "/health" || path === "/stt" || path === "/avatar" || path === "/avatar/parts" || path === "/voice" || path === "/characters" || path.startsWith("/characters/") || path.startsWith("/growth");
+  const isApi = path === "/health" || path === "/stt" || path === "/avatar" || path === "/avatar/parts" || path === "/avatar/appearance" || path === "/voice" || path === "/characters" || path.startsWith("/characters/") || path.startsWith("/growth");
   if (isApi && !authorized(req)) return json(res, 403, { error: "forbidden" });
 
   if (path === "/health") return json(res, 200, { ok: true, soul: active.soul.name, character: active.id, llm: llm.name, tts: tts?.name ?? null, stt: stt?.name ?? null, memories: active.memory.size });
@@ -334,6 +335,27 @@ const handler = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, cur);
     } catch (err) {
       return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  // Touch-ups the user painted on her model (Ajustes > Editar apariencia): colours and materials of pieces or
+  // brushed areas, by mesh and triangle. "sig" says which version of the model they were made on.
+  if (path === "/avatar/appearance" && req.method === "GET") {
+    const f = characters.paths(active.id).appearance;
+    try {
+      return json(res, 200, existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { sig: null, edits: [] });
+    } catch {
+      return json(res, 200, { sig: null, edits: [] });
+    }
+  }
+  if (path === "/avatar/appearance" && req.method === "POST") {
+    try {
+      const body = JSON.parse((await readBody(req, MAX_APPEARANCE_BYTES)).toString("utf8")) as unknown;
+      const clean = validAppearance(body);
+      saveAtomic(characters.paths(active.id).appearance, Buffer.from(JSON.stringify(clean)));
+      return json(res, 200, { saved: true, edits: clean.edits.length });
+    } catch (err) {
+      const tooLarge = err instanceof Error && err.message === "too large";
+      return json(res, tooLarge ? 413 : 400, { error: tooLarge ? "Demasiados retoques para guardar." : err instanceof Error ? err.message : String(err) });
     }
   }
   if (path === "/avatar" && req.method === "DELETE") return json(res, 200, { removed: removeIfExists(characters.paths(active.id).avatar) });

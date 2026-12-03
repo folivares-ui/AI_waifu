@@ -168,7 +168,7 @@ function irisTexture(): THREE.Texture | null {
  * from the floor and a bright edge. Black adds nothing. Made once.
  */
 let goldMap: THREE.Texture | null | undefined;
-function goldReflections(): THREE.Texture | null {
+export function goldReflections(): THREE.Texture | null {
   if (goldMap !== undefined) return goldMap;
   if (typeof document === "undefined") return (goldMap = null);
   const N = 128;
@@ -208,7 +208,7 @@ function goldReflections(): THREE.Texture | null {
 }
 
 /** The shadow colour of an untextured toon material: its colour, darker (the factor). */
-function shadeOf(color: THREE.Color, factor: THREE.Color): THREE.Color {
+export function shadeOf(color: THREE.Color, factor: THREE.Color): THREE.Color {
   return color.clone().multiply(factor);
 }
 
@@ -292,6 +292,7 @@ function inkOf(m: MToonMaterial, k = 1): THREE.Color {
  * Returns how many meshes have an outline.
  */
 export function setOutlines(vrm: VRM, on: boolean): number {
+  vrm.scene.userData.outlinesOn = on;
   const made = vrm.scene.userData.outlines as THREE.Mesh[] | undefined;
   if (made) {
     for (const o of made) o.visible = on;
@@ -302,62 +303,66 @@ export function setOutlines(vrm: VRM, on: boolean): number {
   vrm.scene.traverse((o) => (o as THREE.Mesh).isMesh && surfaces.push(o as THREE.Mesh));
   const out: THREE.Mesh[] = [];
   for (const mesh of surfaces) {
-    const mats = [mesh.material].flat() as MToonMaterial[];
-    if (mats.some((m) => (m as MToonMaterial).isOutline)) continue; // (the model's own outline)
-    // (thinner on small things, bracelets, earrings: there a whole line's width would cover them)
-    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-    const radius = (mesh.geometry.boundingSphere?.radius ?? 1) * mesh.getWorldScale(new THREE.Vector3()).x;
-    const size = THREE.MathUtils.clamp(radius / 0.25, 0.35, 1);
-    let any = false;
-    const lines = mats.map((m) => {
-      const t = m as MToonMaterial;
-      const use = t.isMToonMaterial && !t.transparent && t.outlineWidthMode === "none" && !NO_OUTLINE.test(m.name);
-      if (!use) return new THREE.MeshBasicMaterial({ visible: false });
-      any = true;
-      const line = t.clone();
-      line.userData = { outlineOf: t };
-      line.name = `${t.name} (contorno)`;
-      line.isOutline = true;
-      line.side = THREE.BackSide;
-      line.outlineWidthMode = "screenCoordinates";
-      line.outlineWidthFactor = OUTLINE_WIDTH * size;
-      line.outlineLightingMixFactor = 0;
-      line.outlineColorFactor = inkOf(t);
-      return line;
-    });
-    if (!any) {
-      for (const l of lines) l.dispose();
-      continue;
-    }
-    const material = Array.isArray(mesh.material) ? lines : lines[0];
-    let line: THREE.Mesh;
-    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
-      const sk = mesh as THREE.SkinnedMesh;
-      const s = new THREE.SkinnedMesh(sk.geometry, material);
-      s.bindMode = sk.bindMode;
-      s.bind(sk.skeleton, sk.bindMatrix);
-      line = s;
-    } else line = new THREE.Mesh(mesh.geometry, material);
-    // (the same expressions: the same array of weights)
-    line.morphTargetInfluences = mesh.morphTargetInfluences;
-    line.morphTargetDictionary = mesh.morphTargetDictionary;
-    line.frustumCulled = mesh.frustumCulled;
-    line.renderOrder = mesh.renderOrder;
-    line.raycast = () => {}; // (touches and clicks are on her, not on her lines)
-    line.name = `${mesh.name} (contorno)`;
-    mesh.add(line); // (where the mesh is, and hidden with it)
-    out.push(line);
+    const line = outlineFor(mesh);
+    if (line) out.push(line);
   }
   vrm.scene.userData.outlines = out;
   return out.length;
 }
 
 /**
- * Hides meshes that only make sense inside the original game:
- *  - exact duplicates (same vertex count + same texture), which otherwise z-fight;
- *  - small untextured overlays in an otherwise fully textured model (the game's multiply-blended face shadow,
- *    which a generic renderer draws as an opaque grey patch).
+ * The outline of one mesh (a copy drawn inside out and slightly larger, in dark ink), added as its child; null
+ * for parts that get none. Also used for pieces the user repainted (see appearance.ts).
  */
+export function outlineFor(mesh: THREE.Mesh): THREE.Mesh | null {
+  const mats = [mesh.material].flat() as MToonMaterial[];
+  if (mats.some((m) => (m as MToonMaterial).isOutline)) return null; // (the model's own outline)
+  // (thinner on small things, bracelets, earrings: there a whole line's width would cover them)
+  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+  const radius = (mesh.geometry.boundingSphere?.radius ?? 1) * mesh.getWorldScale(new THREE.Vector3()).x;
+  const size = THREE.MathUtils.clamp(radius / 0.25, 0.35, 1);
+  let any = false;
+  const lines = mats.map((m) => {
+    const t = m as MToonMaterial;
+    const use = t.isMToonMaterial && !t.transparent && t.outlineWidthMode === "none" && !NO_OUTLINE.test(m.name);
+    if (!use) return new THREE.MeshBasicMaterial({ visible: false });
+    any = true;
+    const line = t.clone();
+    line.userData = { outlineOf: t };
+    line.name = `${t.name} (contorno)`;
+    line.isOutline = true;
+    line.side = THREE.BackSide;
+    line.outlineWidthMode = "screenCoordinates";
+    line.outlineWidthFactor = OUTLINE_WIDTH * size;
+    line.outlineLightingMixFactor = 0;
+    line.outlineColorFactor = inkOf(t);
+    return line;
+  });
+  if (!any) {
+    for (const l of lines) l.dispose();
+    return null;
+  }
+  const material = Array.isArray(mesh.material) ? lines : lines[0];
+  let line: THREE.Mesh;
+  if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    const sk = mesh as THREE.SkinnedMesh;
+    const s = new THREE.SkinnedMesh(sk.geometry, material);
+    s.bindMode = sk.bindMode;
+    s.bind(sk.skeleton, sk.bindMatrix);
+    line = s;
+  } else line = new THREE.Mesh(mesh.geometry, material);
+  // (the same expressions: the same array of weights)
+  line.morphTargetInfluences = mesh.morphTargetInfluences;
+  line.morphTargetDictionary = mesh.morphTargetDictionary;
+  line.frustumCulled = mesh.frustumCulled;
+  line.renderOrder = mesh.renderOrder;
+  line.raycast = () => {}; // (touches and clicks are on her, not on her lines)
+  line.name = `${mesh.name} (contorno)`;
+  line.userData.isLine = true;
+  mesh.add(line); // (where the mesh is, and hidden with it)
+  return line;
+}
+
 export function hideHelperMeshes(vrm: VRM): string[] {
   const meshes: THREE.Mesh[] = [];
   vrm.scene.traverse((o) => (o as THREE.Mesh).isMesh && meshes.push(o as THREE.Mesh));
