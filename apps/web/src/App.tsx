@@ -143,6 +143,14 @@ export function App() {
       return true;
     }
   });
+  // "Sombreado anime" (hard two-tone light, rim light) for every character: off unless you turn it on.
+  const [animeShading, setAnimeShading] = useState(() => {
+    try {
+      return localStorage.getItem("waifu_anime_shading") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [onlineVoices, setOnlineVoices] = useState(() => {
     try {
       return localStorage.getItem("waifu_online_voices") === "1";
@@ -455,7 +463,7 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} animeShading={animeShading} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
           setPaint((p) => ({ color: c.color, finish: c.finish && c.finish !== "original" ? c.finish : p.finish }));
           setEditTool((t) => ({ ...t, tool: "piece" }));
         }} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
@@ -704,6 +712,24 @@ export function App() {
                   setOutline(e.target.checked);
                   try {
                     localStorage.setItem("waifu_outline", e.target.checked ? "1" : "0");
+                  } catch {
+                    /* private window: only for this session */
+                  }
+                }}
+              />
+            </label>
+            <label className="row">
+              <span>
+                Sombreado anime
+                <small>Luz y sombra en dos tonos marcados, con un borde de luz suave. Para todos los personajes.</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={animeShading}
+                onChange={(e) => {
+                  setAnimeShading(e.target.checked);
+                  try {
+                    localStorage.setItem("waifu_anime_shading", e.target.checked ? "1" : "0");
                   } catch {
                     /* private window: only for this session */
                   }

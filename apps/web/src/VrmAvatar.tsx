@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
-import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
+import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setAnimeShading, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
 import { applyAppearance, brushAt, colourAt, indexMeshes, pickAt, pieceOf, showSelection, triangleCentres, type AppearanceEdit, type Finish, type Selection } from "./appearance";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
@@ -36,6 +36,8 @@ export interface AvatarProps {
   look?: LookStyle;
   /** Thin drawn outlines around her (cel-shading style). On unless turned off. */
   outline?: boolean;
+  /** "Sombreado anime": hard two-tone light and a soft rim light on every material. Off unless turned on. */
+  animeShading?: boolean;
   /** Colours and finishes the user painted on pieces of the model (Editar apariencia). */
   appearance?: AppearanceEdit[];
   /** Called once the model is loaded, with its signature (which version of the model touch-ups belong to). */
@@ -103,10 +105,14 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
   useEffect(() => {
     if (model.current) setOutlines(model.current, live.current.outline !== false);
   }, [props.outline]);
+  useEffect(() => {
+    if (model.current) setAnimeShading(model.current, !!live.current.animeShading);
+  }, [props.animeShading]);
   // Touch-ups (Editar apariencia) and the pieces picked to touch up.
   useEffect(() => {
     if (!model.current) return;
     applyAppearance(model.current, live.current.appearance ?? []);
+    setAnimeShading(model.current, !!live.current.animeShading);
     setToonBrightness(model.current, live.current.look?.brightness ?? 1);
   }, [props.appearance]);
   useEffect(() => {
@@ -346,6 +352,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
         // (last: the face and body measurements above must see only her own meshes)
         const outlined = setOutlines(v, live.current.outline !== false);
         applyAppearance(v, live.current.appearance ?? []);
+        setAnimeShading(v, !!live.current.animeShading);
         showSelection(v, live.current.selection ?? new Map());
         setToonBrightness(v, live.current.look?.brightness ?? 1);
         if (import.meta.env.DEV) console.info(`[avatar] outlines: ${outlined} meshes`);

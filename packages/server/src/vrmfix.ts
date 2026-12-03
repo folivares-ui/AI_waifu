@@ -591,8 +591,10 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   if (v0) for (const x of v0) hb[x.bone === "leftThumbProximal" ? "leftThumbMetacarpal" : x.bone] = x.node;
   if (hb.head === undefined) return false;
   let pts: number[][];
+  let shapes: ReturnType<typeof restShape>;
   try {
-    pts = restShape(json as unknown as RigGltf, bin, true).flatMap((p) => p.pos);
+    shapes = restShape(json as unknown as RigGltf, bin, true);
+    pts = shapes.flatMap((p) => p.pos);
   } catch {
     return false;
   }
@@ -619,8 +621,8 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   const flatArms = (["left", "right"] as const).every(
     (s) => dist(p(`${s}UpperArm`), p(`${s}LowerArm`)) < 0.01 && dist(p(`${s}LowerArm`), p(`${s}Hand`)) > 0.05,
   );
-  const neckY = y("neck"), shY = y("leftShoulder") ?? y("rightShoulder");
-  const neckLow = neckY !== undefined && shY !== undefined && (shY - neckY) / H > 0.05;
+  const nY = y("neck"), shY = y("leftShoulder") ?? y("rightShoulder");
+  const neckLow = nY !== undefined && shY !== undefined && (shY - nY) / H > 0.05;
   // The hip joint away from the middle of the body at its height (the skeleton dropped beside or in front of the
   // mesh, e.g. the "rigged" Ririsa and Android 21 files): the legs and arms would bend outside their limbs.
   // One leg with (almost) none of the mesh skinned to it while the other has plenty (the "rigged" Ririsa and
@@ -630,24 +632,33 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   const legNodes = new Map<number, "left" | "right">();
   for (const s of ["left", "right"] as const) for (const b of ["UpperLeg", "LowerLeg", "Foot"]) if (hb[`${s}${b}`] !== undefined) legNodes.set(hb[`${s}${b}`], s);
   const rj = json as unknown as RigGltf;
-  for (const n of json.nodes as { mesh?: number; skin?: number }[]) {
+  // Skin well away from the head that follows the head bone (arms and hands out to the sides, or the body below
+  // the neck): those parts never move with their own bones.
+  const neckY = y("neck") ?? y("head")!;
+  const headX = W[hb.head][12];
+  const posOf = new Map(shapes.map((q) => [`${q.node}:${q.prim}`, q.pos] as const));
+  let lowOnHead = 0;
+  for (const [ni, n] of (json.nodes as { mesh?: number; skin?: number }[]).entries()) {
     if (n.mesh === undefined || n.skin === undefined) continue;
     const joints = json.skins![n.skin].joints;
-    for (const pr of rj.meshes![n.mesh].primitives) {
+    for (const [pi, pr] of rj.meshes![n.mesh].primitives.entries()) {
       if (pr.attributes.JOINTS_0 === undefined || pr.attributes.WEIGHTS_0 === undefined) continue;
       const js = readAcc(rj, bin, pr.attributes.JOINTS_0), ws = readAcc(rj, bin, pr.attributes.WEIGHTS_0);
+      const pos = posOf.get(`${ni}:${pi}`);
       js.forEach((j, i) => {
         let k0 = 0;
         for (let k = 1; k < 4; k++) if (ws[i][k] > ws[i][k0]) k0 = k;
         const side = legNodes.get(joints[j[k0]]);
         if (side) legVerts[side]++;
+        if (joints[j[k0]] === hb.head && pos?.[i] && (Math.abs(pos[i][0] - headX) > 0.2 * H || pos[i][1] < neckY - 0.08 * H)) lowOnHead++;
         skinned++;
       });
     }
   }
   const legMax = Math.max(legVerts.left, legVerts.right);
   const lopsided = legMax > 0.01 * skinned && legMax > 3 * Math.min(legVerts.left, legVerts.right);
-  return (headLow && (eyesHigh || armSwap)) || (flatArms && neckLow) || lopsided;
+  const headCarriesBody = lowOnHead > 0.15 * skinned;
+  return (headLow && (eyesHigh || armSwap)) || (flatArms && neckLow) || lopsided || headCarriesBody;
 }
 
 /**

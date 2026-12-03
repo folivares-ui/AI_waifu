@@ -271,6 +271,50 @@ export function setToonBrightness(vrm: VRM, k: number) {
   });
 }
 
+/**
+ * "Sombreado anime": a hard two-tone light (lit or in shade, a sharp line between them) and a soft rim of light on
+ * the edges, on every toon material of the model. Each material's own values are kept, so turning it off gives
+ * them back. Call again after materials are replaced (touch-ups).
+ */
+export function setAnimeShading(vrm: VRM, on: boolean) {
+  vrm.scene.traverse((o) => {
+    const mats = (o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).material as THREE.Material | THREE.Material[]) : [];
+    for (const m of Array.isArray(mats) ? mats : [mats]) {
+      const t = m as MToonMaterial;
+      if (!t.isMToonMaterial || m.userData.outlineOf || m.userData.isLine) continue;
+      type Orig = { toony: number; shift: number; rim: THREE.Color; power: number; lift: number; mix: number };
+      let orig = m.userData.animeOrig as Orig | undefined;
+      if (on && !orig) {
+        orig = m.userData.animeOrig = {
+          toony: t.shadingToonyFactor,
+          shift: t.shadingShiftFactor,
+          rim: t.parametricRimColorFactor.clone(),
+          power: t.parametricRimFresnelPowerFactor,
+          lift: t.parametricRimLiftFactor,
+          mix: t.rimLightingMixFactor,
+        };
+      }
+      if (!orig) continue;
+      if (on) {
+        t.shadingToonyFactor = 0.97; // (a sharp edge between light and shade)
+        t.shadingShiftFactor = Math.min(orig.shift, -0.05); // (a bit more of her in light)
+        t.parametricRimColorFactor.setRGB(0.28, 0.27, 0.3);
+        t.parametricRimFresnelPowerFactor = 4;
+        t.parametricRimLiftFactor = 0.02;
+        t.rimLightingMixFactor = 1;
+      } else {
+        t.shadingToonyFactor = orig.toony;
+        t.shadingShiftFactor = orig.shift;
+        t.parametricRimColorFactor.copy(orig.rim);
+        t.parametricRimFresnelPowerFactor = orig.power;
+        t.parametricRimLiftFactor = orig.lift;
+        t.rimLightingMixFactor = orig.mix;
+        delete m.userData.animeOrig;
+      }
+    }
+  });
+}
+
 /** Parts that get no outline: eyes, brows, lashes, mouth (a line around them reads as a stroke across the face). */
 const NO_OUTLINE = /eye|iris|pupil|brow|mayu|lash|mouth|tooth|teeth|tongue|cheek|blush|outline/i;
 /** Line width: a fraction of half the screen's height (about 1.2 px on a 1080 px screen), the same at any zoom. */

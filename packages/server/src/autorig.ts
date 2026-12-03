@@ -773,12 +773,25 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       return z.length >= 3 ? maxOf(z) : undefined;
     };
     let prev = front(headY);
-    for (let y = headY - 0.01 * H; y > shoulderY + 0.03 * H; y -= 0.01 * H) {
+    let found = false;
+    let y = headY - 0.01 * H;
+    for (; y > shoulderY + 0.03 * H; y -= 0.01 * H) {
       const f = front(y);
       if (f !== undefined && prev !== undefined && f < prev - 0.015 * H) {
         headY = y + 0.005 * H;
         neckY = Math.min(neckY, headY - 0.03 * H);
+        found = true;
         break;
+      }
+      if (f !== undefined) prev = f;
+    }
+    // (a short neck: the chin can sit just above the shoulders; there, only a clear step back is the chin)
+    for (; !found && y > shoulderY + 0.01 * H; y -= 0.01 * H) {
+      const f = front(y);
+      if (f !== undefined && prev !== undefined && f < prev - 0.025 * H) {
+        headY = y + 0.005 * H;
+        neckY = Math.min(neckY, headY - 0.03 * H);
+        found = true;
       }
       if (f !== undefined) prev = f;
     }
@@ -897,10 +910,12 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // pieces of the head at eye height, towards the front. They (and what lies on them: highlights) turn with the
   // eye bones, so she can look around.
   const eyePieces = new Map<Piece, "leftEye" | "rightEye">();
+  let eyeHalves = false;
+  const bridges = new Set<Piece>(); // (the middle of a band cut in halves: stays with the head)
   const eyeBoxes: { bone: "leftEye" | "rightEye"; box: number[]; z: number }[] = [];
   if (!eyePair) {
     const hx = J.head[0];
-    const small = allPieces
+    const smallOf = (off = 0.008, minW = 0.008) => allPieces
       .filter((pc) => pc.headPart && pc.verts.length >= 8)
       .map((pc) => {
         const P = pc.verts.map((i) => pc.prim.pos[i]);
@@ -909,18 +924,64 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const c: V3 = [(maxOf(xs) + minOf(xs)) / 2, (maxOf(ys) + minOf(ys)) / 2, P.reduce((s2, q) => s2 + q[2], 0) / P.length];
         return { pc, c, w, hh, box: [minOf(xs), maxOf(xs), minOf(ys), maxOf(ys)] };
       })
-      .filter((e) => e.w > 0.008 * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max(headY + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
-      .filter((e) => Math.abs(e.c[0] - hx) > 0.008 * H && Math.abs(e.c[0] - hx) < 0.05 * H);
-    let bestPair: [typeof small[number], typeof small[number]] | undefined;
-    let bestScore = -Infinity;
-    for (const a of small) for (const b of small) {
-      if (a.c[0] - hx <= 0 || b.c[0] - hx >= 0) continue;
-      // mirrored about the face's middle (the head's line; the whole model's middle can be off, e.g. a held object)
-      if (Math.abs((a.c[0] + b.c[0]) / 2 - hx) > 0.015 * H) continue;
-      const mirror = Math.abs(a.c[1] - b.c[1]) + Math.abs(a.c[2] - b.c[2]) + Math.abs(a.w - b.w);
-      if (mirror > 0.008 * H) continue;
-      const score = a.pc.verts.length + b.pc.verts.length + 1000 * (a.c[2] + b.c[2]); // big, and in front
-      if (score > bestScore) (bestScore = score), (bestPair = [a, b]);
+      .filter((e) => e.w > minW * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max(headY + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
+      .filter((e) => Math.abs(e.c[0] - hx) > off * H && Math.abs(e.c[0] - hx) < 0.05 * H);
+    type Small = ReturnType<typeof smallOf>[number];
+    const pairOf = (small: Small[], byFront: boolean) => {
+      let bestPair: [Small, Small] | undefined;
+      let bestScore = -Infinity;
+      for (const a of small) for (const b of small) {
+        if (a.c[0] - hx <= 0 || b.c[0] - hx >= 0) continue;
+        // mirrored about the face's middle (the head's line; the whole model's middle can be off, e.g. a held object)
+        if (Math.abs((a.c[0] + b.c[0]) / 2 - hx) > 0.015 * H) continue;
+        const mirror = Math.abs(a.c[1] - b.c[1]) + Math.abs(a.c[2] - b.c[2]) + Math.abs(a.w - b.w);
+        if (mirror > 0.008 * H) continue;
+        if (!byFront && (a.w < 0.008 * H || b.w < 0.008 * H)) continue;
+        // big, and in front; for bands, the one with bands lying on it (its lashes, in front of it)
+        const lashes = (e: Small) => small.filter((o) => o !== e && o.c[2] > e.c[2] && o.c[0] > e.box[0] && o.c[0] < e.box[1] && o.c[1] > e.box[2] - 0.5 * e.hh && o.c[1] < e.box[3] + 0.5 * e.hh).length;
+        const score = a.pc.verts.length + b.pc.verts.length + (byFront ? 1000 * (a.c[2] + b.c[2]) : 1e6 * Math.min(lashes(a), lashes(b)));
+        if (score > bestScore) (bestScore = score), (bestPair = [a, b]);
+      }
+      return bestPair;
+    };
+    let small = smallOf();
+    let bestPair = pairOf(small, true);
+    // Both eyes drawn on one strip across the face (low-poly game models: the eyes painted on a band, the lashes on
+    // bands in front of it): each band is cut at the face's middle into a left and a right half (the bit over the
+    // nose stays with the head), and the halves are paired like separate eyes. The biggest band is the eyes; the
+    // thinner bands lying on them are the lashes (lids), not part of the eye.
+    let halves = false;
+    const cut = new Set<Piece>();
+    if (!bestPair) {
+      const split = new Map<Piece, number[]>(); // (each band as it was, to put back if no eyes are found)
+      for (const pc of allPieces) {
+        if (!pc.headPart || pc.verts.length < 16 || pc.verts.length > 2000) continue;
+        const xs = pc.verts.map((i) => pc.prim.pos[i][0]), ys = pc.verts.map((i) => pc.prim.pos[i][1]);
+        const w = maxOf(xs) - minOf(xs), hh = maxOf(ys) - minOf(ys), cy = (maxOf(ys) + minOf(ys)) / 2;
+        if (Math.abs((maxOf(xs) + minOf(xs)) / 2 - hx) > 0.003 * H || w < 0.016 * H || w > 0.1 * H || hh > 0.035 * H || hh > 0.5 * w) continue;
+        if (cy < Math.max(headY + 0.02 * H, Y(0.8)) || cy > Y(0.97)) continue;
+        const mid = 0.1 * (w / 2);
+        const l = pc.verts.filter((i) => pc.prim.pos[i][0] > hx + mid), r = pc.verts.filter((i) => pc.prim.pos[i][0] < hx - mid);
+        if (l.length < 8 || r.length < 8) continue;
+        const part = (verts: number[]) => { const yv = verts.map((i) => pc.prim.pos[i][1]); return { ...pc, verts, top: maxOf(yv), bottom: minOf(yv) }; };
+        split.set(pc, pc.verts);
+        const [pl, pr] = [part(l), part(r)];
+        allPieces.push(pl, pr);
+        cut.add(pl).add(pr);
+        pc.verts = pc.verts.filter((i) => Math.abs(pc.prim.pos[i][0] - hx) <= mid);
+        bridges.add(pc);
+      }
+      if (split.size) {
+        small = smallOf(0.005, 0.004); // (the halves of a lash band: close over the nose, thin)
+        bestPair = pairOf(small, false);
+        halves = eyeHalves = !!bestPair;
+        if (!bestPair) {
+          for (const pc of cut) allPieces.splice(allPieces.indexOf(pc as (typeof allPieces)[number]), 1);
+          for (const [pc, verts] of split) pc.verts = verts;
+          cut.clear();
+          bridges.clear();
+        }
+      }
     }
     if (bestPair) {
       eyePair = [bestPair[0].c, bestPair[1].c];
@@ -930,6 +991,8 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
           if (!(o.c[0] >= e.box[0] && o.c[0] <= e.box[1] && o.c[1] >= e.box[2] && o.c[1] <= e.box[3])) continue;
           // (a piece wider than the eye and off its middle is a lid or lash strip over it, not part of the eye)
           if (o.w > e.w * 1.5 && Math.abs(o.c[1] - e.c[1]) > 0.25 * e.hh) continue;
+          // (halves of bands: only what is much smaller than the eye lies on it; a band as wide is a lash strip)
+          if (halves && o !== e && (o.w > 0.7 * e.w || cut.has(o.pc))) continue;
           eyePieces.set(o.pc, bone);
         }
         eyePieces.set(e.pc, bone);
@@ -995,10 +1058,12 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     // (the widest piece of the eye: an eye white around a small iris; lash strips span it)
     let wEye = w;
     for (const [pc, b] of eyePieces) if (b === bone) { const xs = pc.verts.map((i) => pc.prim.pos[i][0]); wEye = Math.max(wEye, maxOf(xs) - minOf(xs)); }
-    for (const [lid, lo, hi] of [["UpperLid", cyE + 0.2 * h, box[3] + 0.5 * h], ["LowerLid", box[2] - 0.5 * h, cyE - 0.2 * h]] as const) {
+    // (lash bands cut in halves hug the eye's middle more closely)
+    const m = eyeHalves ? 0.1 : 0.2;
+    for (const [lid, lo, hi] of [["UpperLid", cyE + m * h, box[3] + 0.5 * h], ["LowerLid", box[2] - 0.5 * h, cyE - m * h]] as const) {
       const found: { pc: (typeof allPieces)[number]; c: V3 }[] = [];
       for (const pc of allPieces) {
-        if (!pc.headPart || eyePieces.has(pc) || pc.verts.length > 200) continue;
+        if (!pc.headPart || eyePieces.has(pc) || bridges.has(pc) || pc.verts.length > 200) continue;
         const P = pc.verts.map((i) => pc.prim.pos[i]);
         const c: V3 = [0, 1, 2].map((k) => P.reduce((a, q) => a + q[k], 0) / P.length) as V3;
         if (c[0] < box[0] - 0.4 * w || c[0] > box[1] + 0.4 * w || c[1] < lo || c[1] > hi || c[2] < z - 0.01 * H) continue;
