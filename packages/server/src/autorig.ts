@@ -832,7 +832,35 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     }
     return n >= 20;
   };
-  const bodySkin = new Set(allPieces.filter((pc) => pc.headPart && wrapsForearm(pc, armL) && wrapsForearm(pc, armR)));
+  // ...or that wraps all the way around the chest (the skin of the torso joined to the head, e.g. Android 21's
+  // model): hair hangs down the back and the sides, it does not close around the front of the body
+  const wrapsChest = (pc: { prim: { pos: V3[] }; verts: number[] }) => {
+    const y0 = J.chest[1], y1 = J.upperChest[1];
+    const sectors = new Set<number>();
+    let zc = 0, n = 0;
+    for (const i of pc.verts) { const q = pc.prim.pos[i]; if (q[1] > y0 && q[1] < y1 && Math.abs(q[0] - cx) < 0.12 * H) { zc += q[2]; n++; } }
+    if (n < 40) return false;
+    zc /= n;
+    // (across the body's middle, on both sides of it)
+    const xs = pc.verts.filter((i) => pc.prim.pos[i][1] > y0 && pc.prim.pos[i][1] < y1).map((i) => pc.prim.pos[i][0]);
+    if (!(minOf(xs) < cx - 0.04 * H && maxOf(xs) > cx + 0.04 * H)) return false;
+    // (and the face's lower half, in front in the middle: the chin, the mouth; hair does not hang there)
+    let face = 0;
+    for (const i of pc.verts) {
+      const q = pc.prim.pos[i];
+      if (Math.abs(q[0] - cx) < 0.02 * H && q[1] > J.head[1] - 0.04 * H && q[1] < J.head[1] + 0.02 * H && q[2] > J.head[2] + 0.03 * H) face++;
+    }
+    if (face < 10) return false;
+    for (const i of pc.verts) {
+      const q = pc.prim.pos[i];
+      if (q[1] <= y0 || q[1] >= y1) continue;
+      const r = Math.hypot(q[0] - cx, q[2] - zc);
+      if (r > 0.12 * H) continue;
+      sectors.add(Math.floor(((Math.atan2(q[2] - zc, q[0] - cx) + Math.PI) / (2 * Math.PI)) * 16) % 16);
+    }
+    return sectors.size >= 15;
+  };
+  const bodySkin = new Set(allPieces.filter((pc) => pc.headPart && ((wrapsForearm(pc, armL) && wrapsForearm(pc, armR)) || wrapsChest(pc))));
   for (const pc of bodySkin) pc.headPart = false;
 
   // Eyes: a mirrored pair of openings in the face (pieces of the head), at eye height.
@@ -1169,8 +1197,18 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // (loose cloth around the arm, a shawl or cape with no gap between what lies on the arm and what hangs
       // beside it: it goes over to the arm gradually, so it bends instead of tearing apart along a line)
       const lo = loose?.[s] ? LOOSE * H : 0;
-      if (t < -0.03 * H || r > radius + lo) continue;
-      const fall = lo ? smooth((radius + lo - r) / (2 * lo)) : 1;
+      // (the tip of a thumb sticking out of the arm's line, beyond the hand's radius, is hand all the same)
+      const fing = s === "left" ? handL : handR;
+      const onThumb = (() => {
+        const th = fing?.thumb;
+        if (!th) return false;
+        const k = Math.min(1.15 * th.len, Math.max(0, dot(sub(p, th.base), th.dir)));
+        return len(sub(p, add(th.base, scale(th.dir, k)))) < 0.02 * H;
+      })();
+      if (t < -0.03 * H || (r > radius + lo && !onThumb)) continue;
+      // (the sleeve as a whole goes with the arm: a long blend lets it lag behind and stretch like rubber; only its
+      // last stretch, out where the loose cloth meets what hangs beside the arm, blends into the body)
+      const fall = lo ? smooth((radius + lo - r) / (0.5 * lo)) : 1;
       const tE = dot(sub(a.elbow, a.shoulder), a.d);
       const tW = dot(sub(a.wrist, a.shoulder), a.d);
       // body -> arm over the whole shoulder (a short blend creases and stretches the skin as the arm comes down)
@@ -1178,7 +1216,10 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // arm), but it is torso
       const lateral = (p[0] - cx) * side;
       const beside = smooth((lateral - 0.065 * H) / (0.045 * H));
-      const toArm = smooth((t + 0.03 * H) / (0.08 * H)) * beside * fall;
+      // (an arm modelled level, T-pose, turns a long way down: its top at the shoulder goes with it over a short
+      // stretch, or it stays out level as a square ledge)
+      const level = Math.abs(a.d[1]) < 0.2;
+      const toArm = (level ? smooth((t + 0.015 * H) / (0.04 * H)) : smooth((t + 0.03 * H) / (0.08 * H))) * beside * fall;
       const e = smooth((t - tE + 0.02 * H) / (0.04 * H));
       // (loose cloth past the wrist hangs from the forearm: it does not bend with the hand and fingers)
       const h = lo ? 0 : smooth((t - tW + 0.012 * H) / (0.024 * H));

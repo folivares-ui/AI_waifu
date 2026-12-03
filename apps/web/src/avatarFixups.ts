@@ -172,6 +172,59 @@ const CHAIN_LINK = /^Sp_\w+_\d\d(_\d{3,4})?$/;
  */
 const BACK_DOWN = new THREE.Vector3(0, -1, -0.4).normalize();
 
+/**
+ * A long tail modelled sticking straight out behind her, level (Android 21's model: 2.5 m of it, like a pole):
+ * bent at its joints so it hangs down to the floor and lies along it, its end curling up and to her right. The
+ * springs then keep that shape. Tails modelled with a shape of their own are left as they are.
+ */
+function curlStraightTail(vrm: VRM, root: THREE.Object3D): void {
+  const chain: THREE.Object3D[] = [];
+  for (let o: THREE.Object3D | undefined = root; o; o = o.children.find((c) => /^rig_tail_\d+$/.test(c.name))) chain.push(o);
+  if (chain.length < 4) return;
+  vrm.scene.updateMatrixWorld(true);
+  const P = chain.map((o) => o.getWorldPosition(new THREE.Vector3()));
+  const dir = P[P.length - 1].clone().sub(P[0]);
+  const len = dir.length();
+  dir.normalize();
+  const size = (vrm.humanoid.getRawBoneNode("head")?.getWorldPosition(new THREE.Vector3()).y ?? 1.35) / 0.85;
+  const straight = P.every((p) => p.clone().sub(P[0]).cross(dir).length() < 0.03 * len);
+  if (!straight || Math.abs(dir.y) > 0.2 || len < 0.5 * size) return;
+  const L = len / (chain.length - 1);
+  const floor = new THREE.Box3().setFromObject(vrm.scene).min.y + 0.03 * size;
+  const hips = vrm.humanoid.getRawBoneNode("hips")?.getWorldPosition(new THREE.Vector3()) ?? P[0];
+  const right = vrm.humanoid.getRawBoneNode("rightUpperArm")?.getWorldPosition(new THREE.Vector3());
+  const side = right ? Math.sign(right.x - hips.x) || -1 : -1;
+  const back = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+  // The direction of each stretch (the last joint's runs to the tip): down while above the floor, then along it,
+  // then curling up and round to the side.
+  let y = P[0].y;
+  let onFloor = 0;
+  const want: THREE.Vector3[] = chain.map(() => {
+    const drop = Math.min(Math.sin((75 * Math.PI) / 180) * L, Math.max(0, y - floor));
+    let pitch = Math.asin(drop / L); // (down)
+    let yaw = 0;
+    if (drop < 0.3 * L) {
+      onFloor++;
+      pitch = (-15 * Math.PI) / 180 * (onFloor - 1); // the end rises
+      yaw = ((30 * Math.PI) / 180) * onFloor;
+    }
+    y -= Math.sin(pitch) * L;
+    const flat = back.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), -side * yaw);
+    return flat.multiplyScalar(Math.cos(pitch)).add(new THREE.Vector3(0, -Math.sin(pitch), 0)).normalize();
+  });
+  chain.forEach((o, k) => {
+    vrm.scene.updateMatrixWorld(true);
+    const at = o.getWorldPosition(new THREE.Vector3());
+    const next = chain[k + 1]?.getWorldPosition(new THREE.Vector3());
+    const now = next ? next.sub(at).normalize() : at.clone().sub(chain[k - 1].getWorldPosition(new THREE.Vector3())).normalize();
+    const turn = new THREE.Quaternion().setFromUnitVectors(now, want[k]); // (in the world)
+    const parentQ = o.parent!.getWorldQuaternion(new THREE.Quaternion());
+    const local = parentQ.clone().invert().multiply(turn).multiply(parentQ);
+    o.quaternion.premultiply(local);
+  });
+  vrm.scene.updateMatrixWorld(true);
+}
+
 export function addSpringChains(vrm: VRM, hairDamping = 0): VRMSpringBoneManager | undefined {
   if (vrm.springBoneManager && vrm.springBoneManager.joints.size > 0) return undefined;
   const mgr = new VRMSpringBoneManager();
@@ -224,6 +277,7 @@ export function addSpringChains(vrm: VRM, hairDamping = 0): VRMSpringBoneManager
   // A tail chain made by the server's automatic rig ("rig_tail_<k>", from the hips): it keeps the shape it was
   // modelled in and only sways a little as she moves, far behind the body (no obstacles).
   const tailRoot = vrm.scene.getObjectByName("rig_tail_0");
+  if (tailRoot) curlStraightTail(vrm, tailRoot);
   for (let o: THREE.Object3D | undefined = tailRoot; o; ) {
     const next: THREE.Object3D | undefined = o.children.find((c) => /^rig_tail_\d+$/.test(c.name));
     if (!next) break;
