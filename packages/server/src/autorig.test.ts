@@ -162,6 +162,8 @@ describe("rigging a model that has no skeleton", () => {
     const nodes = json.nodes as { translation?: number[] }[];
     nodes[hb.head.node].translation![1] -= 0.3 * H;
     nodes[hb.leftLowerArm.node].translation![2] -= 0.3 * H;
+    expect(brokenRig(json, bin!)).toBe(false); // (the app's own skeleton is never rigged again)
+    asOtherTool(json);
     const broken = writeGlb(json, bin!);
     expect(brokenRig(readGlb(broken).json, readGlb(broken).bin!)).toBe(true);
     const r = fixVrm(broken)!;
@@ -181,14 +183,21 @@ describe("rigging a model that has no skeleton", () => {
     // as the "rigged" Chisa file came: each elbow joint on its shoulder joint, the neck joint down in the chest
     for (const s of ["left", "right"]) nodes[hb[`${s}LowerArm`].node].translation = [0, 0, 0];
     nodes[hb.neck.node].translation![1] -= 0.12 * H;
+    asOtherTool(json);
     expect(brokenRig(json, bin!)).toBe(true);
     // (a correct skeleton with a short upper arm, or the neck alone low, is left alone)
     const ok = readGlb(fixVrm(glb)!.fixed);
     const okNodes = ok.json.nodes as { translation?: number[] }[];
     okNodes[ok.json.extensions!.VRMC_vrm!.humanoid!.humanBones!.neck.node].translation![1] -= 0.12 * H;
+    asOtherTool(ok.json);
     expect(brokenRig(ok.json, ok.bin!)).toBe(false);
   });
 });
+
+/** A skeleton as another tool names it (the app never re-rigs its own: those joints are named rig_*). */
+function asOtherTool(json: { nodes?: { name?: string }[] }) {
+  for (const n of json.nodes ?? []) if (n.name?.startsWith("rig_")) n.name = `J_${n.name.slice(4)}`;
+}
 
 describe("a skeleton dropped beside the body", () => {
   it("is found when one leg has none of the mesh skinned to it", () => {
@@ -203,6 +212,7 @@ describe("a skeleton dropped beside the body", () => {
     const acc = json.accessors![(json.meshes![0].primitives[0].attributes as Record<string, number>).JOINTS_0];
     const off = 8 + json.bufferViews![acc.bufferView!].byteOffset!;
     for (let i = 0; i < acc.count * 4; i++) if (right.has(bin!.readUInt16LE(off + i * 2))) bin!.writeUInt16LE(k("hips"), off + i * 2);
+    asOtherTool(json);
     expect(brokenRig(json, bin!)).toBe(true);
     expect(fixVrm(writeGlb(json, bin!))!.rigged).toBe(true);
   });

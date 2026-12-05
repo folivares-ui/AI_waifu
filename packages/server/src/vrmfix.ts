@@ -590,6 +590,9 @@ export function brokenRig(json: Gltf, bin: Buffer): boolean {
   if (v1) for (const [b, x] of Object.entries(v1)) hb[b] = x.node;
   if (v0) for (const x of v0) hb[x.bone === "leftThumbProximal" ? "leftThumbMetacarpal" : x.bone] = x.node;
   if (hb.head === undefined) return false;
+  // A skeleton this app built itself (autorig names its joints rig_*) is never re-rigged: the checks below are
+  // for skeletons from other tools, and a saved model is checked again each time it is served.
+  if (/^rig_/.test((json.nodes as { name?: string }[])[hb.head]?.name ?? "")) return false;
   let pts: number[][];
   let shapes: ReturnType<typeof restShape>;
   try {

@@ -24,6 +24,8 @@ export interface FaceMeshIn {
   index: ArrayLike<number>;
   /** 1 if the vertex mostly follows the head bone itself (not an eye, eyebrow, mouth... bone). */
   onHead: Uint8Array;
+  /** How light each vertex is drawn (its texture there times its colour, 0..1), when known. */
+  luma?: Float32Array;
 }
 
 export interface FaceMorphs {
@@ -756,6 +758,24 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
     a[i * 3 + 1] = ctr[1] - p[1];
     a[i * 3 + 2] = ctr[2] - 0.01 - p[2];
   };
+  // The front of the face skin (1 mm cells, the most forward skin in each), to keep lashes in front of it.
+  const skinFront = new Map<number, Map<string, number>>();
+  const skinZ = (face: number, x: number, y: number) => {
+    let g = skinFront.get(face);
+    if (!g) {
+      g = new Map();
+      for (const i of skinOf(comps[face])) {
+        const q = vtx(meshes[face], i);
+        const k = `${Math.round(q[0] * 1000)},${Math.round(q[1] * 1000)}`;
+        g.set(k, Math.max(g.get(k) ?? -Infinity, q[2]));
+      }
+      skinFront.set(face, g);
+    }
+    let z = -Infinity;
+    const cx = Math.round(x * 1000), cy = Math.round(y * 1000);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) z = Math.max(z, g.get(`${cx + a},${cy + b}`) ?? -Infinity);
+    return z;
+  };
   for (const { eye, face } of found) {
     meshes.forEach((m, mi) => {
       for (const c of comps[mi]) {
@@ -852,11 +872,26 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
           const o = cols.length ? openingAt(eye, Math.min(eye.x0 + cols[cols.length - 1] * RES, Math.max(eye.x0 + cols[0] * RES, cx))) : undefined;
           if (o) {
             const pieceUpper = cy > o.bottom + 0.5 * o.gap;
+            // (coming down, the strip must not pass behind the skin at the corners of the eye, or the closed line
+            // breaks up, Nicole: the whole strip comes forward as much as its most hidden point needs)
+            let dz = 0;
+            if (pieceUpper && mi !== face) {
+              for (const i of c) {
+                const q = vtx(m, i);
+                const dy = -shutShift(eye, q[0]);
+                for (let s = 0.35; s <= 1.0001; s += 0.05) {
+                  const z = skinZ(face, q[0], q[1] + dy * s);
+                  if (isFinite(z)) dz = Math.max(dz, (z + 0.0006 - q[2]) / s);
+                }
+              }
+              dz = Math.min(dz, 0.6 * eye.gmax);
+            }
             for (const i of c) {
               if (pieceUpper) {
                 eye.lashBack = Math.min(eye.lashBack ?? Infinity, vtx(m, i)[2]);
                 const arr = (upper[mi] ??= new Float32Array(m.pos.length));
                 arr[i * 3 + 1] += -shutShift(eye, vtx(m, i)[0]);
+                arr[i * 3 + 2] += dz;
               } else sink(mi, i); // lower lashes stay until the eye is shut, then go
               moved++;
             }
@@ -936,6 +971,30 @@ export function buildFaceMorphs(meshes: FaceMeshIn[], eyes: V3[], mouthCorners?:
     });
     // (with the eye sunk, what is behind it shows: often the white of the eye painted on the skin. The skin is
     // drawn over the whole opening when shut, as for eyes in the skin)
+    // (only when what the sunk eye would bare is light, a painted eye white: Ririsa. A dark socket behind it, Nicole
+    // and Rebecca, keeps the eye where it is, folded under the lids like any other)
+    if (hide.some(Boolean)) {
+      const ls: number[] = [];
+      let eyeZ = -Infinity;
+      hide.forEach((a, mi) => {
+        if (a) for (let i = 0; i < meshes[mi].pos.length / 3; i++) eyeZ = Math.max(eyeZ, meshes[mi].pos[i * 3 + 2]);
+      });
+      meshes.forEach((m, mi) => {
+        if (hide[mi] || !m.luma) return;
+        for (let i = 0; i < m.pos.length / 3; i++) {
+          if (!m.onHead[i]) continue;
+          const q = vtx(m, i);
+          if (q[2] > eyeZ) continue;
+          for (const { eye } of found) {
+            const k = Math.round((q[0] - eye.x0) / RES);
+            if (k < 0 || k >= eye.top.length || !isFinite(eye.top[k])) continue;
+            if (q[1] < eye.top[k] - 0.0005 && q[1] > eye.bottom[k] + 0.0005) ls.push(m.luma[i]);
+          }
+        }
+      });
+      ls.sort((a, b) => a - b);
+      if (ls.length >= 10 && ls[ls.length >> 1] < 0.6) hide.fill(undefined);
+    }
     if (hide.some(Boolean)) for (const f of found) f.eye.curtain = f.eye.overEye = true;
   }
   const extra: Record<string, (Float32Array | undefined)[]> = {};
@@ -1155,6 +1214,49 @@ export interface LidWeights {
 }
 
 /** Morph targets installed on the model's meshes, driven by the face rig's channels. */
+/** How light each vertex of a mesh is drawn: its material's colour times its texture at the vertex. */
+function lumaOf(m: THREE.Mesh): Float32Array | undefined {
+  const g = m.geometry;
+  const uv = g.attributes.uv;
+  const n = g.attributes.position.count;
+  const mats = [m.material].flat() as (THREE.Material & { color?: THREE.Color; map?: THREE.Texture | null; userData: { toonBase?: { color?: THREE.Color } } })[];
+  const matOf = new Uint8Array(n);
+  if (mats.length > 1 && g.index) for (const gr of g.groups) for (let k = gr.start; k < gr.start + gr.count; k++) matOf[g.index.getX(k)] = gr.materialIndex ?? 0;
+  const data = mats.map((mt) => {
+    const img = mt.map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+    if (!img || !(img.width > 0) || typeof document === "undefined") return undefined;
+    try {
+      const cv = document.createElement("canvas");
+      cv.width = img.width;
+      cv.height = img.height;
+      const x = cv.getContext("2d", { willReadFrequently: true });
+      if (!x) return undefined;
+      x.drawImage(img, 0, 0);
+      return { d: x.getImageData(0, 0, img.width, img.height).data, w: img.width, h: img.height };
+    } catch {
+      return undefined;
+    }
+  });
+  const out = new Float32Array(n);
+  const t = new THREE.Vector2();
+  for (let i = 0; i < n; i++) {
+    const mt = mats[matOf[i]] ?? mats[0];
+    const c = mt.userData.toonBase?.color ?? mt.color ?? new THREE.Color(1, 1, 1);
+    let r = c.r, gg = c.g, b = c.b;
+    const tex = data[matOf[i]];
+    if (tex && uv && mt.map) {
+      t.set(uv.getX(i), uv.getY(i));
+      mt.map.transformUv(t);
+      const px = (Math.min(tex.h - 1, Math.max(0, Math.floor(t.y * tex.h))) * tex.w + Math.min(tex.w - 1, Math.max(0, Math.floor(t.x * tex.w)))) * 4;
+      r *= tex.d[px] / 255;
+      gg *= tex.d[px + 1] / 255;
+      b *= tex.d[px + 2] / 255;
+    }
+    out[i] = 0.3 * r + 0.59 * gg + 0.11 * b;
+  }
+  return out;
+}
+
 export class SynthFace {
   private slots: { mesh: THREE.Mesh; upper?: number; lower?: number; mouth?: number; extra: [string, number][] }[] = [];
   /** Mouth modelled open: how much the jaw is raised at rest so the lips meet (in units of the open morph). */
@@ -1232,7 +1334,7 @@ export class SynthFace {
         for (let k = 1; k < 4; k++) if (sw.getComponent(i, k) > sw.getComponent(i, best)) best = k;
         onHead[i] = m.skeleton.bones[si.getComponent(i, best)] === head ? 1 : 0;
       }
-      return { pos: out, index: g.index!.array, onHead };
+      return { pos: out, index: g.index!.array, onHead, luma: lumaOf(m) };
     });
     const corners = mouthCorners?.map(world);
     const res = buildFaceMorphs(

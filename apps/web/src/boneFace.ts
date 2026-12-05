@@ -94,6 +94,10 @@ export class BoneFaceRig {
   private driven: Driven[] = [];
   /** Eyelids / jaw built from the mesh when the rig has no bones for them (family 4). */
   private synth?: SynthFace;
+  /** The eyes are the app's own (made from the face mesh), not bones or blend shapes of the model. */
+  get synthEyes(): boolean {
+    return !!this.synth?.hasEyes;
+  }
   readonly channels = new Set<Channel>();
 
   /** Returns a rig if the model has no facial expressions of its own but has recognisable face bones. */

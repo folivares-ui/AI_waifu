@@ -484,6 +484,9 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
           // The touch reaction wins over the mood (smile vs frown would fight otherwise).
           for (const c of CHANNEL_NAMES) if (want[c] && !(c in re.rig)) want[c] = (want[c] ?? 0) * (1 - env);
           for (const [c, w] of Object.entries(re.rig)) want[c as Channel] = Math.max(want[c as Channel] ?? 0, (w ?? 0) * env);
+          // (eyelid bones: smiling eyes already come down most of the way, and a blink on top of them would push the
+          // lids on through the face, Rice. Only the faces the app made itself need the blink to shut)
+          if (re.rig.blink && !rig.synthEyes) want.blink = (want.blink ?? 0) * (1 - 0.85 * (want.eyeSmile ?? 0));
           if (re.earWiggle) {
             const wob = (Math.sin(t * 26) + 1) / 2;
             want.earTwitchL = wob * env;

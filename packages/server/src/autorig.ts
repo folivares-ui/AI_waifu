@@ -764,6 +764,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   };
   let neckY = shoulderY + 0.025 * H;
   let headY = neckY + 0.04 * H;
+  let eyeFloor: number | undefined; // (where the eyes are looked for above, when it is not the head joint)
   // A big head (stylised proportions) reaches lower than usual: the head turns from just below the chin. The chin
   // is where the front of the face steps back to the neck (looking down the middle of the body, below the
   // usual head height): only ever lowers the head.
@@ -788,7 +789,10 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     // (a short neck: the chin can sit just above the shoulders; there, only a clear step back is the chin)
     for (; !found && y > shoulderY + 0.01 * H; y -= 0.01 * H) {
       const f = front(y);
-      if (f !== undefined && prev !== undefined && f < prev - 0.025 * H) {
+      if (f !== undefined && prev !== undefined && f < prev - 0.018 * H) {
+        // (a smaller step: the face goes on down to a high collar, Android 21. The eyes are still looked for as
+        // high up as before, the face below them is no longer left to the neck)
+        if (f > prev - 0.025 * H) eyeFloor = headY;
         headY = y + 0.005 * H;
         neckY = Math.min(neckY, headY - 0.03 * H);
         found = true;
@@ -886,7 +890,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       const hh = maxOf(ys) - minOf(ys);
       const c: V3 = [(maxOf(xs) + minOf(xs)) / 2, (maxOf(ys) + minOf(ys)) / 2, maxOf(h.map((q) => q[2]))];
       // eyes sit in the upper half of the head (an anime head is about 1/6-1/7 of the height), near the middle
-      if (c[1] < Math.max(headY + 0.03 * H, Y(0.85)) || c[1] > Y(0.97) || w < 0.01 * H || w > 0.06 * H || hh < 0.006 * H) continue;
+      if (c[1] < Math.max((eyeFloor ?? headY) + 0.03 * H, Y(0.85)) || c[1] > Y(0.97) || w < 0.01 * H || w > 0.06 * H || hh < 0.006 * H) continue;
       if (Math.abs(c[0] - cx) < 0.008 * H || Math.abs(c[0] - cx) > 0.05 * H) continue;
       if (hh > 0.04 * H || hh > 1.3 * w) continue; // gaps between strands of hair are long and narrow
       eyeHoles.push({ c, w, box: [minOf(xs), maxOf(xs), minOf(ys), maxOf(ys)] });
@@ -924,7 +928,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const c: V3 = [(maxOf(xs) + minOf(xs)) / 2, (maxOf(ys) + minOf(ys)) / 2, P.reduce((s2, q) => s2 + q[2], 0) / P.length];
         return { pc, c, w, hh, box: [minOf(xs), maxOf(xs), minOf(ys), maxOf(ys)] };
       })
-      .filter((e) => e.w > minW * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max(headY + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
+      .filter((e) => e.w > minW * H && e.w < 0.05 * H && e.hh < 0.035 * H && e.c[1] > Math.max((eyeFloor ?? headY) + 0.02 * H, Y(0.8)) && e.c[1] < Y(0.97))
       .filter((e) => Math.abs(e.c[0] - hx) > off * H && Math.abs(e.c[0] - hx) < 0.05 * H);
     type Small = ReturnType<typeof smallOf>[number];
     const pairOf = (small: Small[], byFront: boolean) => {
@@ -959,7 +963,7 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
         const xs = pc.verts.map((i) => pc.prim.pos[i][0]), ys = pc.verts.map((i) => pc.prim.pos[i][1]);
         const w = maxOf(xs) - minOf(xs), hh = maxOf(ys) - minOf(ys), cy = (maxOf(ys) + minOf(ys)) / 2;
         if (Math.abs((maxOf(xs) + minOf(xs)) / 2 - hx) > 0.003 * H || w < 0.016 * H || w > 0.1 * H || hh > 0.035 * H || hh > 0.5 * w) continue;
-        if (cy < Math.max(headY + 0.02 * H, Y(0.8)) || cy > Y(0.97)) continue;
+        if (cy < Math.max((eyeFloor ?? headY) + 0.02 * H, Y(0.8)) || cy > Y(0.97)) continue;
         const mid = 0.1 * (w / 2);
         const l = pc.verts.filter((i) => pc.prim.pos[i][0] > hx + mid), r = pc.verts.filter((i) => pc.prim.pos[i][0] < hx - mid);
         if (l.length < 8 || r.length < 8) continue;
