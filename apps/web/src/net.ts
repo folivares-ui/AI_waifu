@@ -97,6 +97,8 @@ export const savePartColors = (colors: Record<string, string>) => api<{ colors: 
 export interface SavedAppearance {
   sig: string | null;
   edits: import("./appearance").AppearanceEdit[];
+  /** The drawn mouth (models with no mouth of their own), placed by hand; "off": none. Absent: guessed. */
+  mouth?: import("./drawnMouth").MouthPlace | "off";
 }
 export const getAppearance = () => api<SavedAppearance>("/avatar/appearance");
 export const saveAppearance = (a: SavedAppearance) => api<{ saved: boolean }>("/avatar/appearance", { method: "POST", body: JSON.stringify(a) });
