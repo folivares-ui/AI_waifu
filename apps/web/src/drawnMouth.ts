@@ -215,6 +215,14 @@ export class DrawnMouth {
   }
 }
 
+/** One metre in her head bone's units (1 for most models; converted ones can be scaled on their bones). */
+export function headMetre(vrm: VRM): number {
+  const head = vrm.humanoid.getRawBoneNode("head");
+  if (!head) return 1;
+  vrm.scene.updateMatrixWorld(true);
+  return 1 / (head.getWorldScale(new THREE.Vector3()).x || 1);
+}
+
 /** A click on her face (world point) as a place for the mouth, keeping the width it had. */
 export function placeAt(vrm: VRM, point: THREE.Vector3, width: number): MouthPlace | undefined {
   const head = vrm.humanoid.getRawBoneNode("head");

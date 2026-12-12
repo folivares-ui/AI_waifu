@@ -32,7 +32,7 @@ export function AppearanceEditor({
   tool: EditTool;
   onTool: (t: EditTool) => void;
   /** Only for models with no mouth of their own: the mouth drawn over her face. */
-  mouth?: { place?: MouthPlace; off: boolean; byHand: boolean };
+  mouth?: { place?: MouthPlace; off: boolean; byHand: boolean; /** One metre in her head's units (the place's). */ metre?: number };
   onMouth: (m: MouthPlace | "off" | undefined) => void;
   selection: Selection;
   onClear: () => void;
@@ -91,10 +91,10 @@ export function AppearanceEditor({
                 min={0.5}
                 max={8}
                 step={0.1}
-                value={mouth.place.width * 100}
-                onChange={(e) => onMouth({ at: mouth.place!.at, width: Number(e.target.value) / 100 })}
+                value={(mouth.place.width / (mouth.metre ?? 1)) * 100}
+                onChange={(e) => onMouth({ at: mouth.place!.at, width: (Number(e.target.value) / 100) * (mouth.metre ?? 1) })}
               />
-              <span className="num">{(mouth.place.width * 100).toFixed(1)} cm</span>
+              <span className="num">{((mouth.place.width / (mouth.metre ?? 1)) * 100).toFixed(1)} cm</span>
             </label>
           )}
           {!mouth.place && !mouth.off && <small className="hint">No encontre su cara para ponerla sola: haz clic donde va.</small>}

@@ -220,7 +220,7 @@ export function App() {
     appearanceSave.current = setTimeout(() => void saveAppearance(next).catch(() => setMicError("No se pudieron guardar los retoques del modelo.")), 500);
   };
   // The mouth drawn on models with no mouth of their own: whether she has one, and where it is.
-  const [drawnMouth, setDrawnMouth] = useState<{ needs: boolean; place?: MouthPlace }>({ needs: false });
+  const [drawnMouth, setDrawnMouth] = useState<{ needs: boolean; place?: MouthPlace; metre?: number }>({ needs: false });
   const changeMouth = (mouth: SavedAppearance["mouth"]) => saveLook({ ...appearance, mouth });
   const editSelection = (finish: Finish) => {
     const add: AppearanceEdit[] = [...selection].filter(([, t]) => t.size).map(([mesh, t]) => ({ mesh, tris: toRanges(t), color: finish === "original" ? "#000000" : paint.color, finish }));
@@ -469,7 +469,7 @@ export function App() {
 
   return (
     <div className="app">
-      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} animeShading={animeShading} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} mouth={appearance.mouth} onMouthPlaced={changeMouth} onDrawnMouth={(needs, place) => setDrawnMouth({ needs, place })} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
+      <AvatarStage key={soul.name} character={soul.name} motion={soul.motion} look={soul.look} outline={outline} animeShading={animeShading} hiddenParts={hiddenParts} onParts={setModelParts} partColors={partColors} onPartColors={setOwnColors} appearance={shownEdits} mouth={appearance.mouth} onMouthPlaced={changeMouth} onDrawnMouth={(needs, place, metre) => setDrawnMouth({ needs, place, metre })} onModelSig={setModelSig} edit={editing ? editTool : null} selection={selection} onSelection={setSelection} onPick={(c) => {
           setPaint((p) => ({ color: c.color, finish: c.finish && c.finish !== "original" ? c.finish : p.finish }));
           setEditTool((t) => ({ ...t, tool: "piece" }));
         }} emotion={emotion} speaking={speaking} listening={listening} getLevel={getLevel} onTouch={(r) => soul.sendTouch(r)} />
@@ -479,7 +479,7 @@ export function App() {
         <AppearanceEditor
           tool={editTool}
           onTool={setEditTool}
-          mouth={drawnMouth.needs ? { place: drawnMouth.place, off: appearance.mouth === "off", byHand: !!appearance.mouth && appearance.mouth !== "off" } : undefined}
+          mouth={drawnMouth.needs ? { place: drawnMouth.place, metre: drawnMouth.metre, off: appearance.mouth === "off", byHand: !!appearance.mouth && appearance.mouth !== "off" } : undefined}
           onMouth={changeMouth}
           selection={selection}
           onClear={() => setSelection(new Map())}

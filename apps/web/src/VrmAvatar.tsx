@@ -5,7 +5,7 @@ import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import type { Emotion, LookStyle, MotionStyle, TouchRegion } from "@waifu/core";
 import { addSpringChains, tailFlick, faceFraming, fullFraming, hideHelperMeshes, meshLyingDown, partColors, setAnimeShading, setOutlines, setPartColors, setToonBrightness, standUpright, toonify } from "./avatarFixups";
 import { collectParts } from "./modelParts";
-import { DrawnMouth, placeAt, type MouthPlace } from "./drawnMouth";
+import { DrawnMouth, headMetre, placeAt, type MouthPlace } from "./drawnMouth";
 import { PaintedLid } from "./paintedLid";
 import { applyAppearance, brushAt, colourAt, indexMeshes, pickAt, pieceOf, showSelection, triangleCentres, type AppearanceEdit, type Finish, type Selection } from "./appearance";
 import { BODY_BONES, FINGER_NAMES, FINGER_SEGMENT_BEND, bodyPose, fingerCurl } from "./bodyMotion";
@@ -55,8 +55,9 @@ export interface AvatarProps {
   /** The user clicked her face with the Boca tool: the mouth goes there. */
   onMouthPlaced?: (p: MouthPlace) => void;
   /** Called once the model is loaded (and when the mouth moves): whether she needs a drawn mouth (no mouth of her
-   * own), and where it is or would go (undefined if her face could not be found). */
-  onDrawnMouth?: (needs: boolean, place?: MouthPlace) => void;
+   * own), and where it is or would go (undefined if her face could not be found), and one metre in her head's
+   * units (the place is kept in them; converted models can be scaled on their bones). */
+  onDrawnMouth?: (needs: boolean, place?: MouthPlace, metre?: number) => void;
 }
 
 export interface EditTool {
@@ -182,7 +183,7 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       mouthKey = key;
       drawn?.dispose();
       drawn = place ? DrawnMouth.build(v, place) : undefined;
-      live.current.onDrawnMouth?.(needsMouth, drawn?.place ?? guessedMouth);
+      live.current.onDrawnMouth?.(needsMouth, drawn?.place ?? guessedMouth, headMetre(v));
       if (import.meta.env.DEV && needsMouth) console.info(`[avatar] drawn mouth: ${drawn ? JSON.stringify(drawn.place) : saved === "off" ? "turned off" : "face not found"}`);
     };
     mouthUpdate.current = () => vrm && setMouth(vrm);
@@ -224,7 +225,8 @@ export function VrmAvatar({ data, ...props }: AvatarProps & { data: ArrayBuffer 
       if (ed.tool === "pick") return live.current.onPick?.(colourAt(hit));
       if (ed.tool === "mouth") {
         if (e.type !== "pointerdown") return;
-        const place = placeAt(vrm, hit.point, drawn?.place.width ?? DrawnMouth.guess(vrm)?.width ?? 0.03);
+        // (3 cm wide if nothing better is known, in her head's units)
+        const place = placeAt(vrm, hit.point, drawn?.place.width ?? DrawnMouth.guess(vrm)?.width ?? 0.03 * headMetre(vrm));
         if (place) live.current.onMouthPlaced?.(place);
         return;
       }
