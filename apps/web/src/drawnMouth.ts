@@ -50,6 +50,59 @@ export function mouthHeight(eyeY: number, eyeDist: number, profile: ProfileSampl
   return eyeY - 0.58 * d;
 }
 
+/** A point of the face seen from the front (rest pose), and whether its colour there is dark. */
+export interface FaceSample {
+  x: number;
+  y: number;
+  dark: boolean;
+}
+
+/**
+ * Painted eyes (models with no eye bones): the two dark patches either side of the face's middle at the same
+ * height, with no dark between them (so not a fringe of dark hair). Of the bands of height where that holds
+ * (eyebrows can too), the one with the most dark. `cx`: the middle of the face; `step`: the samples' spacing.
+ * Returns the eyes' middle, their height and how far apart they are, or undefined.
+ */
+export function paintedEyes(samples: FaceSample[], cx: number, step: number): { x: number; y: number; dist: number } | undefined {
+  const rows = new Map<number, FaceSample[]>();
+  for (const p of samples) {
+    const k = Math.round(p.y / step);
+    let r = rows.get(k);
+    if (!r) rows.set(k, (r = []));
+    r.push(p);
+  }
+  // rows with dark on both sides and none in the middle (the bridge of the nose: 8 mm each way)
+  const ok = [...rows.entries()]
+    .filter(([, r]) => {
+      const d = r.filter((p) => p.dark);
+      return d.some((p) => p.x < cx - 0.012) && d.some((p) => p.x > cx + 0.012) && !d.some((p) => Math.abs(p.x - cx) < 0.008);
+    })
+    .sort((a, b) => a[0] - b[0]);
+  // contiguous bands of such rows; the one with the most dark
+  let best: FaceSample[] | undefined;
+  let band: FaceSample[] = [];
+  let prev: number | undefined;
+  const close = () => {
+    if (band.length && (!best || band.length > best.length)) best = band;
+    band = [];
+  };
+  for (const [k, r] of ok) {
+    if (prev !== undefined && k - prev > 1) close();
+    band.push(...r.filter((p) => p.dark && Math.abs(p.x - cx) >= 0.008));
+    prev = k;
+  }
+  close();
+  if (!best) return undefined;
+  const side = (f: (p: FaceSample) => boolean) => {
+    const q = best!.filter(f);
+    return { x: q.reduce((a, p) => a + p.x, 0) / q.length, y: q.reduce((a, p) => a + p.y, 0) / q.length, n: q.length };
+  };
+  const l = side((p) => p.x < cx), r = side((p) => p.x > cx);
+  // (two eyes of a size: not a mark on one cheek)
+  if (Math.min(l.n, r.n) < 0.3 * Math.max(l.n, r.n)) return undefined;
+  return { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2, dist: r.x - l.x };
+}
+
 /** The opening's outline, 1 wide each way and 1 deep (scaled to the mouth when drawn). */
 export function lensShape(): THREE.Shape {
   const shape = new THREE.Shape();
@@ -57,6 +110,32 @@ export function lensShape(): THREE.Shape {
   shape.quadraticCurveTo(0, 0.12, 1, 0);
   shape.bezierCurveTo(0.8, -0.9, -0.8, -0.9, -1, 0);
   return shape;
+}
+
+/** Her texture's pixels, read once per image. */
+const pixels = new WeakMap<object, ImageData | null>();
+/** The colour (0..1, sRGB, times the material's colour) where a ray hit her; undefined without a texture to read. */
+function texelOf(hit: THREE.Intersection): [number, number, number] | undefined {
+  const m = [(hit.object as THREE.Mesh).material].flat()[0] as THREE.Material & { map?: THREE.Texture | null; color?: THREE.Color };
+  const base = (m.userData.toonBase?.color as THREE.Color | undefined) ?? m.color ?? new THREE.Color(1, 1, 1);
+  const tint = base.clone().convertLinearToSRGB();
+  const img = m.map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  if (!img || !hit.uv || !(img.width > 0) || typeof document === "undefined") return m.map ? undefined : [tint.r, tint.g, tint.b];
+  let data = pixels.get(img);
+  if (data === undefined) {
+    const cv = document.createElement("canvas");
+    cv.width = img.width;
+    cv.height = img.height;
+    const x = cv.getContext("2d", { willReadFrequently: true });
+    x?.drawImage(img, 0, 0);
+    data = x ? x.getImageData(0, 0, img.width, img.height) : null;
+    pixels.set(img, data);
+  }
+  if (!data) return undefined;
+  const uv = hit.uv.clone();
+  m.map!.transformUv(uv);
+  const i = (Math.min(data.height - 1, Math.floor(uv.y * data.height)) * data.width + Math.min(data.width - 1, Math.floor(uv.x * data.width))) * 4;
+  return [(data.data[i] / 255) * tint.r, (data.data[i + 1] / 255) * tint.g, (data.data[i + 2] / 255) * tint.b];
 }
 
 /** Things of hers a ray can land on (not the outlines, highlights or this mouth). */
@@ -118,18 +197,81 @@ export class DrawnMouth {
     return hit ? head.worldToLocal(hit.point.clone()) : undefined;
   }
 
+  /**
+   * Painted eyes, seen from the front in the rest pose: the face's colour on a grid in front of her head (her
+   * texture, read once), then `paintedEyes`. World space.
+   */
+  private static findPaintedEyes(head: THREE.Object3D, targets: THREE.Mesh[]): { x: number; y: number; z: number; dist: number } | undefined {
+    const hp = head.getWorldPosition(new THREE.Vector3());
+    const step = 0.0025;
+    const ray = new THREE.Raycaster();
+    ray.far = 1;
+    const samples: FaceSample[] = [];
+    let zs = 0, nz = 0;
+    for (let y = hp.y - 0.02; y <= hp.y + 0.2; y += step)
+      for (let x = hp.x - 0.07; x <= hp.x + 0.07; x += step) {
+        ray.set(new THREE.Vector3(x, y, hp.z + 0.5), new THREE.Vector3(0, 0, -1));
+        const hit = ray.intersectObjects(targets, false)[0];
+        if (!hit) continue;
+        const c = texelOf(hit);
+        if (!c) continue;
+        const dark = (c[0] + c[1] + c[2]) / 3 < 0.25;
+        samples.push({ x, y, dark });
+        if (dark) { zs += hit.point.z; nz++; }
+      }
+    const e = paintedEyes(samples, hp.x, step);
+    if (import.meta.env?.DEV) console.info(`[avatar] painted eyes: ${e ? `${e.dist.toFixed(3)} apart, ${(e.y - hp.y).toFixed(3)} above the head bone` : "not found"}`);
+    return e && { ...e, z: nz ? zs / nz : hp.z };
+  }
+
+  /**
+   * A painted lip line near the guessed mouth height `y`: the darkest row down the face's middle within a third
+   * of the eyes' distance of it, if clearly darker than the skin around it. World space, rest pose.
+   */
+  private static paintedLipLine(mid: THREE.Vector3, ed: number, y: number, targets: THREE.Mesh[]): number | undefined {
+    const ray = new THREE.Raycaster();
+    ray.far = 1;
+    const rows: { y: number; l: number }[] = [];
+    for (let yy = y + 0.33 * ed; yy >= y - 0.33 * ed; yy -= 0.001) {
+      let sum = 0, n = 0;
+      for (const dx of [-0.006, -0.003, 0, 0.003, 0.006]) {
+        ray.set(new THREE.Vector3(mid.x + dx, yy, mid.z + 0.5), new THREE.Vector3(0, 0, -1));
+        const hit = ray.intersectObjects(targets, false)[0];
+        const c = hit && texelOf(hit);
+        if (c) { sum += (c[0] + c[1] + c[2]) / 3; n++; }
+      }
+      if (n >= 3) rows.push({ y: yy, l: sum / n });
+    }
+    if (rows.length < 10) return undefined;
+    const sorted = rows.map((r) => r.l).sort((a, b) => a - b);
+    const median = sorted[sorted.length >> 1];
+    const dark = rows.reduce((a, r) => (r.l < a.l ? r : a));
+    const found = median - dark.l > 0.06 ? dark.y : undefined;
+    if (import.meta.env?.DEV) console.info(`[avatar] painted lips: ${found === undefined ? "not found" : `${(y - found).toFixed(3)} below the first guess`}`);
+    return found;
+  }
+
   /** Guesses the place from her eyes and chin (rest pose). undefined if her face cannot be found. */
   static guess(vrm: VRM): MouthPlace | undefined {
     const H = vrm.humanoid;
     const head = H.getRawBoneNode("head");
     const l = H.getRawBoneNode("leftEye"), r = H.getRawBoneNode("rightEye");
-    if (!head || !l || !r) return undefined;
+    if (!head) return undefined;
     vrm.scene.updateMatrixWorld(true);
-    const a = l.getWorldPosition(new THREE.Vector3()), b = r.getWorldPosition(new THREE.Vector3());
-    const ed = a.distanceTo(b);
-    if (ed < 0.01 || ed > 0.3) return undefined;
-    const mid = a.clone().add(b).multiplyScalar(0.5);
     const targets = surfaces(vrm);
+    let mid: THREE.Vector3, ed: number;
+    if (l && r) {
+      const a = l.getWorldPosition(new THREE.Vector3()), b = r.getWorldPosition(new THREE.Vector3());
+      ed = a.distanceTo(b);
+      mid = a.clone().add(b).multiplyScalar(0.5);
+    } else {
+      // (no eye bones: eyes painted on the face, found by their colour)
+      const eyes = DrawnMouth.findPaintedEyes(head, targets);
+      if (!eyes) return undefined;
+      ed = eyes.dist;
+      mid = new THREE.Vector3(eyes.x, eyes.y, eyes.z);
+    }
+    if (ed < 0.01 || ed > 0.3) return undefined;
     // The face's profile down the middle, in world space (rest pose: VRM models stand facing +z).
     const ray = new THREE.Raycaster();
     const profile: ProfileSample[] = [];
@@ -142,7 +284,9 @@ export class DrawnMouth {
     }
     // (a mouth painted on a strip of its own: the app's rig marks where it is)
     const mark = vrm.scene.getObjectByName("rig_mouth");
-    const y = mark ? mark.getWorldPosition(new THREE.Vector3()).y : mouthHeight(mid.y, ed, profile) ?? mid.y - 0.85 * ed;
+    let y = mark ? mark.getWorldPosition(new THREE.Vector3()).y : mouthHeight(mid.y, ed, profile) ?? mid.y - 0.85 * ed;
+    // (painted eyes: her lips are usually painted too, as a darker line; the opening hangs from it)
+    if (!mark && !(l && r)) y = DrawnMouth.paintedLipLine(mid, ed, y, targets) ?? y;
     if (import.meta.env?.DEV) console.info(`[avatar] drawn mouth: eyes ${ed.toFixed(3)} apart, mouth ${(mid.y - y).toFixed(3)} below them`);
     const world = new THREE.Vector3(mid.x, y, mid.z);
     const local = head.worldToLocal(world.clone());

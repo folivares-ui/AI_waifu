@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mouthHeight, type ProfileSample } from "./drawnMouth";
+import { mouthHeight, paintedEyes, type FaceSample, type ProfileSample } from "./drawnMouth";
 
 /** A face seen from the side: skin at z 0.1 from the eyes down to the chin, then the neck well behind it. */
 const profile = (eyeY: number, chinY: number, step = 0.002): ProfileSample[] => {
@@ -7,6 +7,32 @@ const profile = (eyeY: number, chinY: number, step = 0.002): ProfileSample[] => 
   for (let y = eyeY; y > chinY - 0.05; y -= step) out.push({ y, z: y >= chinY ? 0.1 - (eyeY - y) * 0.2 : 0.04 });
   return out;
 };
+
+/** A face seen from the front on a 2.5 mm grid: dark where `dark(x, y)` says. */
+const face = (dark: (x: number, y: number) => boolean): FaceSample[] => {
+  const out: FaceSample[] = [];
+  for (let y = 1.4; y <= 1.6; y += 0.0025) for (let x = -0.07; x <= 0.07; x += 0.0025) out.push({ x, y, dark: dark(x, y) });
+  return out;
+};
+const eye = (x: number, y: number, cx: number, cy: number) => Math.hypot((x - cx) / 0.012, (y - cy) / 0.008) < 1;
+
+describe("painted eyes", () => {
+  it("are the two dark patches either side of the middle", () => {
+    const e = paintedEyes(face((x, y) => eye(x, y, -0.045, 1.51) || eye(x, y, 0.045, 1.51)), 0, 0.0025)!;
+    expect(e.dist).toBeCloseTo(0.09, 2);
+    expect(e.y).toBeCloseTo(1.51, 2);
+    expect(Math.abs(e.x)).toBeLessThan(0.003);
+  });
+  it("not thin brows above them", () => {
+    const brow = (x: number, y: number) => Math.abs(y - 1.535) < 0.0013 && Math.abs(x) > 0.03 && Math.abs(x) < 0.06;
+    const e = paintedEyes(face((x, y) => eye(x, y, -0.045, 1.51) || eye(x, y, 0.045, 1.51) || brow(x, y)), 0, 0.0025)!;
+    expect(e.y).toBeCloseTo(1.51, 2);
+  });
+  it("not a fringe of dark hair right across, nor a mark on one cheek", () => {
+    expect(paintedEyes(face((_, y) => y > 1.5 && y < 1.52), 0, 0.0025)).toBeUndefined();
+    expect(paintedEyes(face((x, y) => eye(x, y, -0.045, 1.47)), 0, 0.0025)).toBeUndefined();
+  });
+});
 
 describe("drawn mouth placement", () => {
   it("goes a little more than halfway from the eyes to the chin", () => {
