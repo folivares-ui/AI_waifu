@@ -686,7 +686,25 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // (e.g. Lusamine's) pulled it. The outer half of what sticks out is the arm alone: the line goes through it.
       const reach = maxOf(pts.map((p) => (p[0] - cx) * side));
       const outer = pts.filter((p) => (p[0] - cx) * side > (0.17 * H + reach) / 2);
-      if (outer.length >= 20) {
+      if (mids.length >= 5) {
+        // (through the middles of the slices across it: the outer half alone is short, and its hand and cuff tilt
+        // a line through all its points, which then misses the arm at the shoulder. The slices where the hair still
+        // mixes in have their middle well off the arm: the line is the one most of the middles lie on)
+        const off = (m: V3, a: V3, u: V3) => len(sub(sub(m, a), scale(u, dot(sub(m, a), u))));
+        let best: V3[] = mids;
+        let most = 0;
+        for (let i = 0; i < mids.length; i++)
+          for (let j = i + 1; j < mids.length; j++) {
+            const u = sub(mids[j], mids[i]);
+            if (len(u) < 0.05 * H) continue;
+            // (the closer the middles lie to it, the better: a line tilted onto a cuff or a hand still reaches many)
+            const r = mids.map((m) => off(m, mids[i], scale(u, 1 / len(u))) / (0.02 * H));
+            const score = r.reduce((a, x) => a + Math.max(0, 1 - x * x), 0);
+            if (score > most) [most, best] = [score, mids.filter((_, k) => r[k] < 1)];
+          }
+        ({ c, d } = fitLine(best.length >= 3 ? best : mids));
+        if (d[0] * side < 0) d = scale(d, -1);
+      } else if (outer.length >= 20) {
         ({ c, d } = fitLine(outer));
         if (d[0] * side < 0) d = scale(d, -1);
       }
@@ -859,7 +877,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       const ys = verts.map((i) => p.pos[i][1]);
       const top = maxOf(ys);
       const bottom = minOf(ys);
-      const head = top > Y(0.9) || bottom > headY + 0.01 * H || (bottom > headY && top - bottom < 0.05 * H);
+      // (a piece wholly above the head joint goes with the head, however big: a face just above it, on a big head
+      // whose joint sits low, e.g. Lusamine's, followed it only a third of the way, as a collar does)
+      const head = top > Y(0.9) || bottom > headY;
       allPieces.push({ prim: p, verts, top, bottom, headPart: head && !(top < Y(0.9) && alongArm(p.pos, verts)) });
     }
   }

@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean; sideHair?: boolean; spreadHair?: boolean } = {}) {
+function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean; sideHair?: boolean; spreadHair?: boolean; flaredHair?: boolean } = {}) {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -55,6 +55,15 @@ function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?
   if (extra.sideHair) {
     // long hair hanging beside the body, from the head down to the hips, as far out as the elbows
     for (const side of [1, -1]) for (let x = 0.17; x < 0.215; x += 0.01) for (let y = 0.46; y < 0.83; y += 0.01) box(side > 0 ? x : -x - 0.008, side > 0 ? x + 0.008 : -x, y, y + 0.01, -0.03, -0.01);
+  }
+  if (extra.flaredHair) {
+    // long hair hanging beside the body below the arms, out to the elbows (Lusamine's), and a cuff hanging below
+    // each wrist: what the arms' line was drawn through, the outer half, then tilts down at the wrist
+    for (const side of [1, -1]) {
+      const bx = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => box(side > 0 ? x0 : -x1, side > 0 ? x1 : -x0, y0, y1, z0, z1);
+      for (let x = 0.17; x < 0.255; x += 0.005) for (let y = 0.46; y < 0.7; y += 0.005) bx(x, x + 0.004, y, y + 0.01, -0.03, -0.01);
+      for (let y = 0.57; y < 0.63; y += 0.01) bx(0.40, 0.46, y, y + 0.01, -0.03, 0.03);
+    }
   }
   if (extra.spreadHair) {
     // long hair spread out far behind her, from the back of the head down past the hips
@@ -321,6 +330,17 @@ describe("long hair", () => {
       expect(at(`${s}Hand`)[1]).toBeLessThan(at(`${s}UpperArm`)[1]); // (an A-pose: the hand below the shoulder)
       expect((at(`${s}Hand`)[0] * side) / H).toBeGreaterThan(0.35);
     }
+  });
+  it("flaring out beside the body below the arms does not pull the arms' line down to it", () => {
+    const { glb, H } = statue("A", { flaredHair: true });
+    const at = joints(glb);
+    for (const [s, side] of [["left", 1], ["right", -1]] as const)
+      for (const b of ["UpperArm", "LowerArm", "Hand"]) {
+        const p = at(`${s}${b}`);
+        // (on the arm: the chain of boxes goes down 0.012 for each 0.025 out)
+        expect(Math.abs(p[1] / H - (0.79 - ((p[0] * side) / H - 0.113) * 0.48))).toBeLessThan(0.02);
+        expect(Math.abs(p[2] / H)).toBeLessThan(0.03);
+      }
   });
   it("spread out far behind her does not pull the spine and head back out of the body", () => {
     const { glb, H } = statue("A", { spreadHair: true });
