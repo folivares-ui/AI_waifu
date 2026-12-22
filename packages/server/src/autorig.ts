@@ -681,6 +681,16 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       }
     }
     if (d[0] * side < 0) d = scale(d, -1); // pointing out, towards the hand
+    if (d[1] > 0.5) {
+      // A line climbing steeply towards the hand is no arm in a T- or A-pose: long hair hanging beside the body
+      // (e.g. Lusamine's) pulled it. The outer half of what sticks out is the arm alone: the line goes through it.
+      const reach = maxOf(pts.map((p) => (p[0] - cx) * side));
+      const outer = pts.filter((p) => (p[0] - cx) * side > (0.17 * H + reach) / 2);
+      if (outer.length >= 20) {
+        ({ c, d } = fitLine(outer));
+        if (d[0] * side < 0) d = scale(d, -1);
+      }
+    }
     const tip = pts.reduce((a, b) => (dot(sub(b, c), d) > dot(sub(a, c), d) ? b : a));
     const along = (x: number) => add(c, scale(d, (x - c[0]) / (d[0] || 1e-6))); // point of the line at a given x
     let shoulder = along(cx + side * 0.1 * H);
@@ -760,7 +770,13 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   // Spine, neck and head: heights from the hips and shoulders; depth from the body itself.
   const depthAt = (y: number, halfW: number) => {
     const pts = all.filter((p) => Math.abs(p[1] - y) < 0.01 * H && Math.abs(p[0] - cx) < halfW);
-    return pts.length ? (minOf(pts.map((p) => p[2])) + maxOf(pts.map((p) => p[2]))) / 2 : 0;
+    if (!pts.length) return 0;
+    const front = maxOf(pts.map((p) => p[2]));
+    let back = minOf(pts.map((p) => p[2]));
+    // (deeper than any body, even a big-headed one: long hair spread out far behind her, e.g. Lusamine's, would
+    // put the joints behind the body. Only what lies within a body's depth of the front counts then)
+    if (front - back > 0.3 * H) back = minOf(pts.filter((p) => p[2] >= front - 0.2 * H).map((p) => p[2]));
+    return (front + back) / 2;
   };
   let neckY = shoulderY + 0.025 * H;
   let headY = neckY + 0.04 * H;

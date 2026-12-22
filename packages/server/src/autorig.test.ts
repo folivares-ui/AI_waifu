@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean } = {}) {
+function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean; sideHair?: boolean; spreadHair?: boolean } = {}) {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -51,6 +51,20 @@ function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?
     strip(-0.02, 0.02, 0.8805, 0.89, 0.061);
     strip(-0.02, 0.02, 0.88, 0.8805, 0.061);
     strip(-0.02, 0.02, 0.87, 0.88, 0.061);
+  }
+  if (extra.sideHair) {
+    // long hair hanging beside the body, from the head down to the hips, as far out as the elbows
+    for (const side of [1, -1]) for (let x = 0.17; x < 0.215; x += 0.01) for (let y = 0.46; y < 0.83; y += 0.01) box(side > 0 ? x : -x - 0.008, side > 0 ? x + 0.008 : -x, y, y + 0.01, -0.03, -0.01);
+  }
+  if (extra.spreadHair) {
+    // long hair spread out far behind her, from the back of the head down past the hips
+    for (let x = -0.08; x <= 0.081; x += 0.02) for (let y = 0.5; y < 0.98; y += 0.03) box(x, x + 0.015, y, y + 0.03, -0.42, -0.38);
+    // (a real mesh has vertices at every height, not only at the corners of a box: thin slices of the torso and head)
+    for (let y = 0.48; y < 0.99; y += 0.01) {
+      if (y > 0.82 && y < 0.84) continue;
+      const [w, d] = y < 0.82 ? [0.09, 0.05] : [0.06, 0.06];
+      for (let x = -w; x < w - 0.001; x += 0.03) box(x, Math.min(w, x + 0.03), y, y + 0.002, -d, d);
+    }
   }
   if (extra.tail) {
     // a long thin tail sticking straight out behind the hips
@@ -287,5 +301,30 @@ describe("models made of separate pieces", () => {
     expect(Math.abs(tip.r.joints.spine[2]) / H).toBeLessThan(0.05);
     expect(tip.r.joints.tail_0[2]).toBeLessThan(0);
     expect(mainBone(glb, 0.04 * H, 0.2 * H, 0).name).not.toMatch(/tail/);
+  });
+});
+
+describe("long hair", () => {
+  const joints = (glb: Buffer) => {
+    const json = readGlb(fixVrm(glb)!.fixed).json;
+    const hb = json.extensions!.VRMC_vrm!.humanoid!.humanBones!;
+    const W = worldMatrices(json);
+    return (b: string) => [W[hb[b].node][12], W[hb[b].node][13], W[hb[b].node][14]];
+  };
+  it("hanging beside the body is not taken for the arms: she is rigged standing up", () => {
+    const { glb, H } = statue("A", { sideHair: true });
+    const at = joints(glb);
+    expect(at("head")[1]).toBeGreaterThan(at("hips")[1]);
+    expect(at("spine")[1]).toBeGreaterThan(at("hips")[1]);
+    for (const [s, side] of [["left", 1], ["right", -1]] as const) {
+      expect(Math.abs(at(`${s}UpperArm`)[1] / H - 0.79)).toBeLessThan(0.05);
+      expect(at(`${s}Hand`)[1]).toBeLessThan(at(`${s}UpperArm`)[1]); // (an A-pose: the hand below the shoulder)
+      expect((at(`${s}Hand`)[0] * side) / H).toBeGreaterThan(0.35);
+    }
+  });
+  it("spread out far behind her does not pull the spine and head back out of the body", () => {
+    const { glb, H } = statue("A", { spreadHair: true });
+    const at = joints(glb);
+    for (const b of ["spine", "chest", "neck", "head"]) expect(Math.abs(at(b)[2]) / H).toBeLessThan(0.05);
   });
 });
