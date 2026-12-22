@@ -843,13 +843,24 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   }
 
   // Pieces of the mesh: those that reach the top of the head move with it (hair, face, eyes, ornaments).
+  // (not a piece lying all along an arm held out, beyond the shoulder: a cuff or a part of the hand of an arm
+  // held higher than a low head joint, e.g. Lusamine's, stayed in the air when the arm came down)
+  const alongArm = (pos: V3[], verts: number[]) =>
+    [armL, armR].some((a) =>
+      verts.every((i) => {
+        const q = sub(pos[i], a.shoulder);
+        const t = dot(q, a.d);
+        return t > 0.02 * H && len(sub(q, scale(a.d, t))) < 0.08 * H;
+      }),
+    );
   const allPieces: (Piece & { headPart: boolean })[] = [];
   for (const p of prims) {
     for (const verts of pieces(p.pos, p.index)) {
       const ys = verts.map((i) => p.pos[i][1]);
       const top = maxOf(ys);
       const bottom = minOf(ys);
-      allPieces.push({ prim: p, verts, top, bottom, headPart: top > Y(0.9) || bottom > headY + 0.01 * H || (bottom > headY && top - bottom < 0.05 * H) });
+      const head = top > Y(0.9) || bottom > headY + 0.01 * H || (bottom > headY && top - bottom < 0.05 * H);
+      allPieces.push({ prim: p, verts, top, bottom, headPart: head && !(top < Y(0.9) && alongArm(p.pos, verts)) });
     }
   }
   // The skin as one piece (face and neck joined to the arms and hands, e.g. Columbina's model): it reaches the
