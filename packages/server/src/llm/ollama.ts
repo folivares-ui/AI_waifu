@@ -98,14 +98,14 @@ export class OllamaProvider implements LLMProvider {
       });
     } catch (e) {
       if (req.signal?.aborted) throw e;
-      throw new Error(`Cannot reach Ollama at ${this.host}: is Ollama running? (${(e as Error).message})`);
+      throw new Error(`No se pudo conectar con Ollama en ${this.host}. Abre Ollama en tu PC y vuelve a escribirle. Si no lo tienes, instalalo desde ollama.com y ejecuta: ollama pull ${this.model}`);
     }
     if (!res.ok || !res.body) {
       const body = await res.text();
       if (tools?.length && /does not support tools/i.test(body)) {
         throw new Error(`The model "${this.model}" cannot use tools. Pick one with tool support (e.g. qwen2.5) or set OLLAMA_TOOLS=0.`);
       }
-      if (res.status === 404) throw new Error(`Ollama does not have the model "${this.model}": run  ollama pull ${this.model}`);
+      if (res.status === 404) throw new Error(`Ollama no tiene el modelo "${this.model}". En una terminal ejecuta: ollama pull ${this.model}`);
       throw new Error(`Ollama ${res.status}: ${body.slice(0, 300)}`);
     }
     for await (const line of readLines(res.body)) {

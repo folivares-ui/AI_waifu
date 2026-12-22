@@ -739,6 +739,43 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
   };
   const armL = armLine(1); // +x: her left (facing +z)
   const armR = armLine(-1);
+  // A body slim for its height (a big head, a lot of hair, e.g. Lusamine): the usual place of the shoulders would be
+  // out along the arm, which then sticks out level and bends there. They go where the torso ends under the arm.
+  // (only for arms held level: hanging or sloping ones cover the side of the torso)
+  const slim = new Set<ReturnType<typeof armLine>>();
+  const torsoEdge = (side: number, a: ReturnType<typeof armLine>) => {
+    const found: number[] = [];
+    const cuts = [0.05, 0.06, 0.07, 0.08, 0.09, 0.1].map((f) => a.shoulder[1] - f * H);
+    const far = cuts.map(() => 0);
+    for (const p of prims)
+      for (const verts of pieces(p.pos, p.index)) {
+        if (verts.some((i) => p.pos[i][1] > Y(0.9))) continue; // (hair)
+        const own = new Set(verts);
+        for (let t = 0; t < p.index.length; t += 3) {
+          if (!own.has(p.index[t])) continue;
+          for (let k = 0; k < 3; k++) {
+            const [q, r] = [p.pos[p.index[t + k]], p.pos[p.index[t + ((k + 1) % 3)]]];
+            cuts.forEach((y, c) => {
+              if (q[1] < y === r[1] < y) return;
+              const m = lerp(q, r, (y - q[1]) / (r[1] - q[1]));
+              far[c] = Math.max(far[c], (m[0] - cx) * side);
+            });
+          }
+        }
+      }
+    for (const f of far) if (f > 0.03 * H) found.push(f);
+    return found.length >= 4 ? found.sort((x, y) => x - y)[Math.floor(found.length / 2)] : undefined;
+  };
+  for (const [side, a] of [[1, armL], [-1, armR]] as const) {
+    if (a.hanging || Math.abs(a.d[1]) >= 0.2) continue;
+    const edge = torsoEdge(side, a);
+    if (edge === undefined) continue;
+    const x = Math.max(0.055 * H, edge + 0.015 * H);
+    if (x > 0.085 * H) continue;
+    a.shoulder = add(a.shoulder, scale(a.d, (cx + side * x - a.shoulder[0]) / a.d[0]));
+    a.elbow = lerp(a.shoulder, a.wrist, 0.48);
+    slim.add(a);
+  }
   // Hands: what lies beyond the wrist along the arm (close to its line).
   const handOf = (a: ReturnType<typeof armLine>) => {
     const pts = all.filter((p) => {
@@ -843,6 +880,9 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
     neck: at(neckY, 0.03 * H),
     head: at(headY, 0.05 * H),
   };
+  // (hair close behind the neck counts as its depth and pulls these two back, out of the neck)
+  J.neck[2] = Math.max(J.neck[2], J.upperChest[2] - 0.04 * H);
+  J.head[2] = Math.max(J.head[2], J.neck[2] - 0.03 * H);
   for (const [s, hnd] of [["left", handL], ["right", handR]] as const) {
     if (!hnd) continue;
     for (const [k, v] of Object.entries(hnd.joints)) J[`${s}${k}`] = v;
@@ -1367,11 +1407,12 @@ export function autoRig(json: RigGltf, binIn: Buffer): RigResult {
       // ... and only beside the body: the chest under the shoulder lies along the arm's line too (a sloping A-pose
       // arm), but it is torso
       const lateral = (p[0] - cx) * side;
-      const beside = smooth((lateral - 0.065 * H) / (0.045 * H));
+      const beside = smooth((lateral - ((a.shoulder[0] - cx) * side - (slim.has(a) ? 0.05 : 0.035) * H)) / (0.045 * H));
       // (an arm modelled level, T-pose, turns a long way down: its top at the shoulder goes with it over a short
       // stretch, or it stays out level as a square ledge)
       const level = Math.abs(a.d[1]) < 0.2;
-      const toArm = (level ? smooth((t + 0.015 * H) / (0.04 * H)) : smooth((t + 0.03 * H) / (0.08 * H))) * beside * fall;
+      // (on a slim body the bend is right at the torso: spread a little more, or the top of the shoulder stretches)
+      const toArm = (slim.has(a) ? smooth((t + 0.02 * H) / (0.06 * H)) : level ? smooth((t + 0.015 * H) / (0.04 * H)) : smooth((t + 0.03 * H) / (0.08 * H))) * beside * fall;
       const e = smooth((t - tE + 0.02 * H) / (0.04 * H));
       // (loose cloth past the wrist hangs from the forearm: it does not bend with the hand and fingers)
       const h = lo ? 0 : smooth((t - tW + 0.012 * H) / (0.024 * H));

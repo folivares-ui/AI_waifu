@@ -51,7 +51,22 @@ describe("brain fallback (Claude → Ollama)", () => {
 
   it("reports both failures when the backup fails too", async () => {
     const p = new FallbackProvider(new Fake("anthropic", "fail"), new Fake("ollama", "fail", "Cannot reach Ollama: is Ollama running?"));
-    await expect(text(p.stream(req))).rejects.toThrow(/anthropic failed and the backup ollama too: Cannot reach Ollama/);
+    await expect(text(p.stream(req))).rejects.toThrow(/Claude no responde: se acabaron los creditos.*respaldo \(Ollama\) tampoco: Cannot reach Ollama/);
+  });
+
+  it("goes back to the main brain at once when the backup is gone, instead of waiting out the retry time", async () => {
+    const main = new Fake("anthropic", "fail");
+    const local = new Fake("ollama", "ok");
+    const switches: any[] = [];
+    const p = new FallbackProvider(main, local, { now: () => 0, onSwitch: (s) => switches.push(s.to) });
+    await text(p.stream(req)); // on the backup from here
+    (local as any).behaviour = "fail";
+    (main as any).behaviour = "ok";
+    expect(await text(p.stream(req))).toBe("hola desde anthropic");
+    expect(switches).toEqual(["fallback", "primary"]);
+    // and with both down, the reason of each is told every time
+    (main as any).behaviour = "fail";
+    for (let k = 0; k < 2; k++) await expect(text(p.stream(req))).rejects.toThrow(/Claude no responde.*Ollama/);
   });
 
   it("explains common failures in Spanish", () => {

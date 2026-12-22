@@ -85,7 +85,7 @@ describe("OllamaProvider", () => {
     const p = new OllamaProvider("gemma:2b", f.url);
     await expect(collect(p.streamWithTools({ system: "S", messages: [], tools: [{ name: "t", description: "d", input_schema: {} }] }))).rejects.toThrow(/cannot use tools.*OLLAMA_TOOLS=0/);
     await expect(collect(p.stream({ system: "S", messages: [] }) as never)).rejects.toThrow(/ollama pull gemma:2b/);
-    await expect(collect(new OllamaProvider("m", "http://127.0.0.1:1").stream({ system: "S", messages: [] }) as never)).rejects.toThrow(/is Ollama running/);
+    await expect(collect(new OllamaProvider("m", "http://127.0.0.1:1").stream({ system: "S", messages: [] }) as never)).rejects.toThrow(/Abre Ollama/);
   });
 
   it("OLLAMA_TOOLS=0 hides tool support from the session", () => {

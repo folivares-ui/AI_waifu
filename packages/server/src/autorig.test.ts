@@ -3,7 +3,7 @@ import { autoRig, needsRig, type RigGltf } from "./autorig.js";
 import { brokenRig, fixVrm, readGlb, worldMatrices, writeGlb } from "./vrmfix.js";
 
 /** A statue made of boxes (1.6 m, facing +z, arms in an A-pose), with no skeleton, as a VRM 1.0 file. */
-function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean; sideHair?: boolean; spreadHair?: boolean; flaredHair?: boolean } = {}) {
+function statue(arms: "A" | "hanging" | "T" = "A", extra: { slim?: boolean; skinStrip?: boolean; eyes?: boolean; mouth?: boolean; tail?: boolean; sideHair?: boolean; spreadHair?: boolean; flaredHair?: boolean } = {}) {
   const H = 1.6;
   const pos: number[] = [];
   const idx: number[] = [];
@@ -16,6 +16,11 @@ function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?
   // ("hanging": close to the body, the upper arm out a little and the forearm hanging almost straight down)
   const arm = (side: number) => {
     for (let k = 0; k < 14; k++) {
+      if (arms === "T") {
+        const x = 0.05 + k * 0.029;
+        box(side > 0 ? x : -x - 0.03, side > 0 ? x + 0.03 : -x, 0.77, 0.81, -0.02, 0.02);
+        continue;
+      }
       const x = arms === "A" ? 0.1 + k * 0.025 : 0.1 + Math.min(k, 5) * 0.02 + Math.max(0, k - 5) * 0.006;
       const y = arms === "A" ? 0.79 - k * 0.012 : 0.79 - Math.min(k, 5) * 0.02 - Math.max(0, k - 5) * 0.03;
       box(side > 0 ? x : -x - 0.026, side > 0 ? x + 0.026 : -x, y - 0.02, y + 0.02, -0.02, 0.02);
@@ -25,7 +30,8 @@ function statue(arms: "A" | "hanging" = "A", extra: { skinStrip?: boolean; eyes?
   box(-0.07, -0.01, 0, 0.47, -0.03, 0.03);
   box(0.01, 0.07, 0, 0.02, 0.03, 0.08); // feet (forward)
   box(-0.07, -0.01, 0, 0.02, 0.03, 0.08);
-  box(-0.09, 0.09, 0.47, 0.82, -0.05, 0.05); // torso
+  const half = extra.slim ? 0.05 : 0.09;
+  box(-half, half, 0.47, 0.82, -0.05, 0.05); // torso
   box(-0.06, 0.06, 0.84, 1.0, -0.06, 0.06); // head
   // long hair behind: strands of small boxes, down to mid-back
   for (let x = -0.07; x <= 0.071; x += 0.02) for (let y = 0.6; y < 0.99; y += 0.05) box(x, x + 0.015, y, y + 0.05, -0.09, -0.065);
@@ -310,6 +316,20 @@ describe("models made of separate pieces", () => {
     expect(Math.abs(tip.r.joints.spine[2]) / H).toBeLessThan(0.05);
     expect(tip.r.joints.tail_0[2]).toBeLessThan(0);
     expect(mainBone(glb, 0.04 * H, 0.2 * H, 0).name).not.toMatch(/tail/);
+  });
+});
+
+describe("a slim body with its arms held level", () => {
+  const shoulder = (slim: boolean) => {
+    const { glb, H } = statue("T", { slim });
+    const json = readGlb(fixVrm(glb)!.fixed).json;
+    const W = worldMatrices(json);
+    const hb = json.extensions!.VRMC_vrm!.humanoid!.humanBones!;
+    return (W[hb.leftUpperArm.node][12] - W[hb.rightUpperArm.node][12]) / 2 / H; // half the width between them
+  };
+  it("has the shoulders where its torso ends, not out along the arm", () => {
+    expect(shoulder(true)).toBeCloseTo(0.065, 2);
+    expect(shoulder(false)).toBeCloseTo(0.1, 2); // (the usual width: where they always were)
   });
 });
 

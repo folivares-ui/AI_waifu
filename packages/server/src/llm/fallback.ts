@@ -8,6 +8,9 @@ export interface FallbackOptions {
   now?: () => number;
 }
 
+/** A brain's name as the user knows it. */
+export const brainName = (n: string) => ({ anthropic: "Claude", ollama: "Ollama", mock: "el cerebro de prueba" })[n] ?? n;
+
 /** Turns a provider error into a short reason the user can understand. */
 export function explainFailure(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
@@ -67,34 +70,59 @@ export class FallbackProvider implements LLMProvider {
   }
 
   private async *run<T>(req: LLMRequest, make: (p: LLMProvider) => AsyncIterable<T>): AsyncIterable<T> {
+    let backupError: unknown;
     if (this.now() < this.downUntil) {
-      yield* make(this.fallback);
-      return;
-    }
-    if (this.onFallback) {
-      this.onFallback = false;
-      this.opts.onSwitch?.({ to: "primary", from: this.fallback.name, target: this.primary.name });
+      let started = false;
+      try {
+        for await (const x of make(this.fallback)) {
+          started = true;
+          yield x;
+        }
+        return;
+      } catch (e) {
+        if (req.signal?.aborted || started) throw e;
+        // The backup is not there either (e.g. Ollama closed): no point in waiting, the main one is tried again now.
+        backupError = e;
+        this.downUntil = 0;
+      }
     }
     let started = false;
+    let primaryError: unknown;
     try {
       for await (const x of make(this.primary)) {
+        if (!started && this.onFallback) {
+          this.onFallback = false;
+          this.opts.onSwitch?.({ to: "primary", from: this.fallback.name, target: this.primary.name });
+        }
         started = true;
         yield x;
       }
       return;
     } catch (e) {
       if (req.signal?.aborted || started) throw e;
-      this.downUntil = this.now() + this.retryMs;
-      this.onFallback = true;
-      const reason = explainFailure(e);
-      console.warn(`[brain] ${this.primary.name} failed (${e instanceof Error ? e.message.slice(0, 200) : e}); using ${this.fallback.name}`);
-      this.opts.onSwitch?.({ to: "fallback", from: this.primary.name, target: this.fallback.name, reason });
+      primaryError = e;
+      console.warn(`[brain] ${this.primary.name} failed (${e instanceof Error ? e.message.slice(0, 200) : e})`);
     }
-    try {
-      yield* make(this.fallback);
-    } catch (e) {
-      if (req.signal?.aborted) throw e;
-      throw new Error(`${this.primary.name} failed and the backup ${this.fallback.name} too: ${e instanceof Error ? e.message : e}`);
+    if (backupError === undefined) {
+      let answered = false;
+      try {
+        for await (const x of make(this.fallback)) {
+          if (!answered) {
+            // (told only once the backup really answers)
+            answered = true;
+            this.downUntil = this.now() + this.retryMs;
+            this.onFallback = true;
+            this.opts.onSwitch?.({ to: "fallback", from: this.primary.name, target: this.fallback.name, reason: explainFailure(primaryError) });
+          }
+          yield x;
+        }
+        return;
+      } catch (e) {
+        if (req.signal?.aborted || answered) throw e;
+        backupError = e;
+      }
     }
+    const [main, backup] = [brainName(this.primary.name), brainName(this.fallback.name)];
+    throw new Error(`${main} no responde: ${explainFailure(primaryError)}. Y el cerebro de respaldo (${backup}) tampoco: ${backupError instanceof Error ? backupError.message : backupError}`);
   }
 }

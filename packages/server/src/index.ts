@@ -1,4 +1,5 @@
 import "./env.js"; // must stay first: loads .env before other modules read process.env
+import { brainName } from "./llm/fallback.js";
 import { isLoopbackHost, makeAuthorizer } from "./auth.js";
 import { privacyProblems, privateMode } from "./privacy.js";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
@@ -95,7 +96,6 @@ const sockets = new Set<import("ws").WebSocket>();
 const notify = (message: string) => {
   for (const ws of sockets) if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "notice", message }));
 };
-const brainName = (n: string) => ({ anthropic: "Claude", ollama: "Ollama", mock: "el cerebro de prueba" })[n] ?? n;
 // A brain that cannot be set up (e.g. LLM_PROVIDER=anthropic without its key) must not stop the app from opening:
 // she starts with the demo brain and every window is told what to fix.
 let brainProblem: string | undefined;
